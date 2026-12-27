@@ -934,7 +934,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 				rowBot := rowTop + cardH
 				visTop := max(a.galleryScroll.Y, 0)
 				visBot := visTop + max(viewH-bottomPad, cardH)
-				if rowTop < visTop {
+				if rowTop-topPad < visTop {
 					a.galleryScroll.Y = max(rowTop-topPad, 0)
 				} else if rowBot > visBot {
 					a.galleryScroll.Y = max(rowBot-max(viewH-bottomPad, cardH), 0)
@@ -1018,10 +1018,17 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 						rowEnd := min(r+cols, len(visible))
 						myui.Row(c.Key("grow-" + strconv.Itoa(startIdx+r))).FillWidth().Height(cardH).Gap(gap).Shrink(0).Children(func() {
 							for i := r; i < rowEnd; i++ {
-								a.buildGalleryCard(c, matches, visible[i], startIdx+i, curPath, cardH, thumbH, cardPad, cardGap, cardLabelH)
+								// Uniform unpadded/borderless flex slots keep flex-basis strictly 0 across
+								// populated tiles, variable selection borders, and trailing empty cells on
+								// incomplete last rows so every column aligns identically down the grid.
+								myui.Box(c.Key("gslot-" + strconv.Itoa(visible[i].Index))).
+									Grow(1).Basis(0).MinWidth(0).FillHeight().
+									Children(func() {
+										a.buildGalleryCard(c, matches, visible[i], startIdx+i, curPath, cardH, thumbH, cardPad, cardGap, cardLabelH)
+									})
 							}
 							for pad := rowEnd - r; pad < cols; pad++ {
-								myui.Box(c).Grow(1).Basis(0).MinWidth(0)
+								myui.Box(c).Grow(1).Basis(0).MinWidth(0).FillHeight()
 							}
 						})
 					}
@@ -1111,20 +1118,27 @@ func (a *AppUI) buildGalleryCard(
 	isMulti := a.galleryIsSelected(m.Path)
 
 	card := myui.Column(c.Key("gtile-" + strconv.Itoa(m.Index))).
-		Grow(1).Basis(0).MinWidth(0).Height(cardH).Padding(cardPad).Gap(cardGap).
+		FillWidth().Height(cardH).Gap(cardGap).
 		Radius(RadiusContainer).Cursor(myui.CursorPointer).
 		Label(m.Name)
 	hov := card.Hovered()
+	borderW := float32(1)
 	switch {
 	case isMulti:
-		card.Background(ColorSurfaceCardHover).Border(2, ColorAccentCyan)
+		borderW = 2
+		card.Background(ColorSurfaceCardHover).Border(borderW, ColorAccentCyan)
 	case isCurrent:
-		card.Background(ColorSurfaceCardItem).Border(1.5, ColorAccentCyan)
+		borderW = 1.5
+		card.Background(ColorSurfaceCardItem).Border(borderW, ColorAccentCyan)
 	case isFocus || hov:
-		card.Background(ColorSurfaceCardHover).Border(1, ColorControlHoverBorder)
+		card.Background(ColorSurfaceCardHover).Border(borderW, ColorControlHoverBorder)
 	default:
-		card.Background(ColorSettingsCardBg).Border(1, ColorSettingsCardBorder)
+		card.Background(ColorSettingsCardBg).Border(borderW, ColorSettingsCardBorder)
 	}
+	// Keep border + padding constant across normal/current/multi-select states so
+	// thumbnails and labels stay pixel-locked when selection or focus changes.
+	innerPad := max(cardPad+(1-borderW), 0)
+	card.Padding(innerPad)
 
 	if isFocus && a.galleryScrollNeed {
 		card.ScrollIntoView()
@@ -1165,7 +1179,7 @@ func (a *AppUI) buildGalleryCard(
 		})
 		if isMulti {
 			myui.Box(c.Key("gsel-badge-"+strconv.Itoa(m.Index))).
-				Absolute().Top(cardPad+5).Right(cardPad+5).Size(18, 18).
+				Absolute().Top(innerPad+5).Right(innerPad+5).Size(18, 18).
 				Radius(9).Background(ColorAccentBtnBg).Border(1, myui.RGBA(255, 255, 255, 0.55)).
 				Center().PassThrough().
 				Children(func() {
