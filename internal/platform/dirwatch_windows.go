@@ -225,25 +225,20 @@ type DirPushWatcher struct {
 	activeDir   string
 	stopped     bool
 	onEvent     func(DirChangeEvent)
-	readyCh     chan bool
 	doneCh      chan struct{}
 }
 
-// NewDirPushWatcher starts a Windows Shell push directory watcher. Returns nil if unavailable.
+// NewDirPushWatcher starts a Windows Shell push directory watcher asynchronously without
+// blocking the caller thread on OS-thread COM/window initialization. Returns nil if unavailable.
 func NewDirPushWatcher(onEvent func(DirChangeEvent)) *DirPushWatcher {
 	if onEvent == nil || !ensureWatchWindowClass() {
 		return nil
 	}
 	w := &DirPushWatcher{
 		onEvent: onEvent,
-		readyCh: make(chan bool, 1),
 		doneCh:  make(chan struct{}),
 	}
 	go w.pump()
-	if !<-w.readyCh {
-		<-w.doneCh
-		return nil
-	}
 	return w
 }
 
@@ -276,12 +271,17 @@ func (w *DirPushWatcher) pump() {
 		0,
 	)
 	if hwnd == 0 {
-		w.readyCh <- false
 		return
 	}
 
 	w.mu.Lock()
+	if w.stopped {
+		w.mu.Unlock()
+		_, _, _ = procDestroyWindowWatch.Call(hwnd)
+		return
+	}
 	w.hwnd = hwnd
+	hasPending := w.pendingDir != ""
 	w.mu.Unlock()
 
 	watchInstancesMu.Lock()
@@ -293,7 +293,9 @@ func (w *DirPushWatcher) pump() {
 		watchInstancesMu.Unlock()
 	}()
 
-	w.readyCh <- true
+	if hasPending {
+		w.applyPendingDirOnThread(hwnd)
+	}
 
 	var m winMSG
 	for {

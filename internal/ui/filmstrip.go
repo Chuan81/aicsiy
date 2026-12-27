@@ -170,7 +170,7 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 				name := archive.DisplayName(p)
 
 				var bmp *myui.Bitmap
-				_, cachedAsset, _ := st.Cache.Get(p)
+				cacheState, cachedAsset, _ := st.Cache.Get(p)
 				if canSeedFilmstripThumb(cachedAsset) {
 					if a.thumbStore != nil {
 						bmp = a.thumbStore.PeekBitmap(p)
@@ -184,7 +184,16 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 						bmp = cachedAsset.EnsureThumbBitmap()
 					}
 				} else if a.thumbStore != nil {
-					if primaryLoading {
+					// Avoid decoding the same local neighbor image twice simultaneously when RingCache is
+					// already actively decoding it (RingCache seeds thumbStore zero-I/O on completion).
+					// Keep RAW files on thumbStore so embedded JPEG previews stay independent of RAW development,
+					// and allow cloud placeholders through so lightweight cloud previews appear while hydrating.
+					deferLocalThumb := primaryLoading
+					if !deferLocalThumb && cacheState == cache.StateLoading && !app.IsRAWExt(p) {
+						isCloud := a.thumbStore.SkipBackground != nil && a.thumbStore.SkipBackground(p)
+						deferLocalThumb = !isCloud
+					}
+					if deferLocalThumb {
 						bmp = a.thumbStore.PeekBitmap(p)
 					} else {
 						bmp = a.thumbStore.Bitmap(p)

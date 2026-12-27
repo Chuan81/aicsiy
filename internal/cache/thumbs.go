@@ -142,9 +142,9 @@ type ThumbStore struct {
 
 func defaultThumbWorkers(maxItems int) int {
 	if maxItems >= 200 {
-		return min(max(runtime.GOMAXPROCS(0)/2, 2), 6)
+		return min(max(runtime.GOMAXPROCS(0)/2, 2), 4)
 	}
-	return min(max(runtime.GOMAXPROCS(0)/4, 2), 3)
+	return 2
 }
 
 func snapThumbSide(px int) int {

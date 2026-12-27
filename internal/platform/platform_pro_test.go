@@ -139,3 +139,16 @@ func TestNoUnsafeNewLazyDLLInPlatformPackage(t *testing.T) {
 		}
 	}
 }
+
+func TestAppDataDirInfoConsistency(t *testing.T) {
+	dir, portable := AppDataDirInfo()
+	if dir == "" {
+		t.Fatal("AppDataDirInfo returned empty directory")
+	}
+	if gotDir := AppDataDir(); gotDir != dir {
+		t.Fatalf("AppDataDir()=%q != AppDataDirInfo().dir=%q", gotDir, dir)
+	}
+	if gotPortable := IsPortableMode(); gotPortable != portable {
+		t.Fatalf("IsPortableMode()=%v != AppDataDirInfo().portable=%v", gotPortable, portable)
+	}
+}

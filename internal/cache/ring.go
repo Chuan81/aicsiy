@@ -131,6 +131,7 @@ type RingCache struct {
 	SkipBackground     func(path string) bool // Optional guard (e.g. OneDrive cloud placeholders) to skip neighbor prefetch
 	PrimaryFitDecode   FitDecodeFunc          // Optional fast same-source FitProxy decode for cold primary opens (e.g. true-RAW half-size)
 	NeighborFitDecode  FitDecodeFunc          // Optional scaled FitProxy decode for neighbor slots
+	FitOrFullDecode    FitDecodeFunc          // Optional single-read FitProxy-or-full decode avoiding double disk reads on FitProxy miss
 	FitProxyMaxSide    func() int             // Optional physical viewport longest side for FitProxy scaling/demotion
 	FullNeighborMode   func() bool            // Optional predicate; when true (1:1 / locked zoom), neighbors decode full-res
 	PrimaryFitOnDemand bool                   // When true, default Fit primary opens >4.5MP SDR via FitProxy and only upgrades L0 on RequestFullRes
@@ -892,7 +893,7 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 		}
 		fullResReq = target.fullResRequested
 		est := rc.estimateNextLocked()
-		if rc.PrimaryFitOnDemand && !rc.isFullNeighborMode() && !fullResReq && (rc.NeighborFitDecode != nil || rc.PrimaryFitDecode != nil) {
+		if rc.PrimaryFitOnDemand && !rc.isFullNeighborMode() && !fullResReq && (rc.FitOrFullDecode != nil || rc.NeighborFitDecode != nil || rc.PrimaryFitDecode != nil) {
 			if fitEst := fitProxyEstBytes(rc.fitProxyMaxSide()); fitEst > 0 && (est <= 0 || est > fitEst) {
 				est = fitEst
 			}
@@ -915,12 +916,12 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 	fitMax := 0
 	fullMode := rc.isFullNeighborMode()
 	usePrimaryOnDemand := isPrimary && rc.PrimaryFitOnDemand && !fullMode && !fullResReq
-	usePrimaryFit := isPrimary && !fullMode && (rc.PrimaryFitDecode != nil || (usePrimaryOnDemand && rc.NeighborFitDecode != nil))
+	usePrimaryFit := isPrimary && !fullMode && (rc.PrimaryFitDecode != nil || (usePrimaryOnDemand && (rc.FitOrFullDecode != nil || rc.NeighborFitDecode != nil)))
 	if usePrimaryFit {
 		fitMax = rc.fitProxyMaxSide()
 		usePrimaryFit = fitMax > 0
 	}
-	useFit := !isPrimary && rc.NeighborFitDecode != nil && !fullMode
+	useFit := !isPrimary && (rc.FitOrFullDecode != nil || rc.NeighborFitDecode != nil) && !fullMode
 	if useFit {
 		fitMax = rc.fitProxyMaxSide()
 		useFit = fitMax > 0
@@ -929,19 +930,34 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 		if rc.PrimaryFitDecode != nil {
 			asset, err = rc.PrimaryFitDecode(ctx, target.Path, fitMax)
 		}
-		if err == nil && asset == nil && ctx.Err() == nil && usePrimaryOnDemand && rc.NeighborFitDecode != nil {
+		if err == nil && asset == nil && ctx.Err() == nil && usePrimaryOnDemand {
 			rc.mu.RLock()
 			wantFull := target.fullResRequested
 			rc.mu.RUnlock()
 			if !wantFull {
-				asset, err = rc.NeighborFitDecode(ctx, target.Path, fitMax)
+				if rc.FitOrFullDecode != nil {
+					asset, err = rc.FitOrFullDecode(ctx, target.Path, fitMax)
+				} else if rc.NeighborFitDecode != nil {
+					asset, err = rc.NeighborFitDecode(ctx, target.Path, fitMax)
+				}
 			}
 		}
 		if err == nil && asset == nil && ctx.Err() == nil {
 			asset, err = rc.decode(ctx, target.Path)
 		}
 	} else if useFit {
-		asset, err = rc.NeighborFitDecode(ctx, target.Path, fitMax)
+		if rc.FitOrFullDecode != nil {
+			asset, err = rc.FitOrFullDecode(ctx, target.Path, fitMax)
+			if err == nil && asset != nil && !asset.IsFitProxy() && !rc.isFullNeighborMode() {
+				select {
+				case <-target.promote:
+				default:
+					asset.DemoteToFitProxy(fitMax)
+				}
+			}
+		} else {
+			asset, err = rc.NeighborFitDecode(ctx, target.Path, fitMax)
+		}
 		if err == nil && asset == nil && ctx.Err() == nil {
 			asset, err = rc.decode(ctx, target.Path)
 			if err == nil && asset != nil && !rc.isFullNeighborMode() {

@@ -674,15 +674,17 @@ func (t *ICCTransform) TransformRGBA(img *image.RGBA) {
 	})
 }
 
+const maxICCRowWorkers = 6
+
 func runICCRows(h int, fn func(y0, y1 int)) {
-	workers := min(runtime.GOMAXPROCS(0), max(1, h/64))
+	workers := min(runtime.GOMAXPROCS(0), maxICCRowWorkers, max(1, h/128))
 	if workers <= 1 {
 		fn(0, h)
 		return
 	}
 	rows := (h + workers - 1) / workers
 	var wg sync.WaitGroup
-	for y := 0; y < h; y += rows {
+	for y := rows; y < h; y += rows {
 		y0, y1 := y, min(y+rows, h)
 		wg.Add(1)
 		go func(a, b int) {
@@ -690,6 +692,7 @@ func runICCRows(h int, fn func(y0, y1 int)) {
 			fn(a, b)
 		}(y0, y1)
 	}
+	fn(0, min(rows, h))
 	wg.Wait()
 }
 

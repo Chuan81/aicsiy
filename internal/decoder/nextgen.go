@@ -706,23 +706,8 @@ func decodeNextGenFitProxy(ctx context.Context, path string, format Format, data
 		if isAnimatedISOBMFFContainer(data) || isHDRISOBMFFContainer(data) {
 			return nil, nil
 		}
-		// Fast Windows native WIC strip-downsampled path for 8-bit SDR HEIC/AVIF.
-		if nativeRGBA, hasAlpha, channels, origW, origH, _ := decodeFastNativeFitProxyOriented(data, format, 1, maxSide); nativeRGBA != nil {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			var colorProf string
-			if icc := radiance.ExtractICC(data); len(icc) > 0 {
-				colorProf = radiance.ApplyICCBytes(nativeRGBA, icc)
-			} else if prim := radiance.ExtractISOBMFFPrimaries(data); prim == 12 || prim == 9 {
-				colorProf, _ = radiance.ApplySDRCICP(nativeRGBA, prim, 13)
-			} else {
-				colorProf = radiance.ApplyICCBytes(nativeRGBA, nil)
-			}
-			return buildFitProxyAsset(path, format, string(format), fileSize, modTime, origW, origH, 8, hasAlpha, channels, colorProf, nativeRGBA), nil
-		}
-
-		// Pure-Go cross-platform / >8-bit SDR path: validate dims via DecodeConfig before pixel decode.
+		// Fast header-only dimension check BEFORE opening WIC HEIF/AV1 codecs so <=4.5MP images
+		// never pay a ~20-25ms wasted COM decoder initialization just to reject FitProxy.
 		var cfg image.Config
 		var err error
 		if format == FormatHEIC {
@@ -739,6 +724,23 @@ func decodeNextGenFitProxy(ctx context.Context, path string, format Format, data
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		// Fast Windows native WIC strip-downsampled path for 8-bit SDR HEIC/AVIF.
+		if nativeRGBA, hasAlpha, channels, origW, origH, _ := decodeFastNativeFitProxyOriented(data, format, 1, maxSide); nativeRGBA != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			var colorProf string
+			if icc := radiance.ExtractICC(data); len(icc) > 0 {
+				colorProf = radiance.ApplyICCBytes(nativeRGBA, icc)
+			} else if prim := radiance.ExtractISOBMFFPrimaries(data); prim == 12 || prim == 9 {
+				colorProf, _ = radiance.ApplySDRCICP(nativeRGBA, prim, 13)
+			} else {
+				colorProf = radiance.ApplyICCBytes(nativeRGBA, nil)
+			}
+			return buildFitProxyAsset(path, format, string(format), fileSize, modTime, origW, origH, 8, hasAlpha, channels, colorProf, nativeRGBA), nil
+		}
+
+		// Pure-Go cross-platform / >8-bit SDR path:
 
 		threads := min(runtime.GOMAXPROCS(0), 6)
 		var (

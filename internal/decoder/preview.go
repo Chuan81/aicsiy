@@ -107,8 +107,8 @@ func MakePreview(src image.Image, maxSide int) *image.NRGBA {
 				}
 			}
 		}
-		if dw*dh >= 32768 {
-			runRowsRange(dh, processRows)
+		if dw*dh >= 131072 {
+			runRowsRangePixels(dw, dh, 131072, processRows)
 		} else {
 			processRows(0, dh)
 		}

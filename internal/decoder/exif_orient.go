@@ -95,10 +95,8 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	dw, dh := dst.Rect.Dx(), dst.Rect.Dy()
-	workers := runtime.GOMAXPROCS(0)
-	if dw*dh < 262144 {
-		workers = 1
-	} else if workers > dh {
+	workers := min(runtime.GOMAXPROCS(0), maxRowWorkers, max(1, (dw*dh)/(262144)))
+	if workers > dh {
 		workers = dh
 	}
 	if workers < 1 {
@@ -116,18 +114,16 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 		if o >= 5 && chunk > orientTile {
 			chunk = ((chunk + orientTile - 1) / orientTile) * orientTile
 		}
-		for wi := 0; wi < workers; wi++ {
-			y0 := wi * chunk
+		firstEnd := min(chunk, dh)
+		for y0 := firstEnd; y0 < dh; y0 += chunk {
 			y1 := min(y0+chunk, dh)
-			if y0 >= y1 {
-				break
-			}
 			wg.Add(1)
 			go func(a, b int) {
 				defer wg.Done()
 				fn(a, b)
 			}(y0, y1)
 		}
+		fn(0, firstEnd)
 		wg.Wait()
 	}
 	runTiles := func(fn func(x0, y0, x1, y1 int)) {
@@ -580,10 +576,8 @@ func orientToNRGBA(img image.Image, o int) *image.NRGBA {
 	}
 	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
 
-	workers := runtime.GOMAXPROCS(0)
-	if dw*dh < 262144 {
-		workers = 1
-	} else if workers > dh {
+	workers := min(runtime.GOMAXPROCS(0), maxRowWorkers, max(1, (dw*dh)/(262144)))
+	if workers > dh {
 		workers = dh
 	}
 	if workers < 1 {
@@ -601,18 +595,16 @@ func orientToNRGBA(img image.Image, o int) *image.NRGBA {
 		if o >= 5 && chunk > orientTile {
 			chunk = ((chunk + orientTile - 1) / orientTile) * orientTile
 		}
-		for wi := 0; wi < workers; wi++ {
-			y0 := wi * chunk
+		firstEnd := min(chunk, dh)
+		for y0 := firstEnd; y0 < dh; y0 += chunk {
 			y1 := min(y0+chunk, dh)
-			if y0 >= y1 {
-				break
-			}
 			wg.Add(1)
 			go func(a, b int) {
 				defer wg.Done()
 				fn(a, b)
 			}(y0, y1)
 		}
+		fn(0, firstEnd)
 		wg.Wait()
 	}
 	runTiles := func(fn func(x0, y0, x1, y1 int)) {

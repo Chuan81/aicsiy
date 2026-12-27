@@ -1088,22 +1088,18 @@ func main() {
 	mygo.App.SetVersion(app.Version)
 	mygo.App.SetLanguages("zh-Hans", "en")
 	// Keep window-state.json, shader cache, logs, and app user data strictly alongside aicsiy.exe in true portable mode!
-	if platform.IsPortableMode() {
-		dataDir := platform.AppDataDir()
-		mygo.App.SetPath(mygo.PathUserData, dataDir)
-		mygo.App.SetPath(mygo.PathCache, filepath.Join(dataDir, "cache"))
-		mygo.App.SetPath(mygo.PathLogs, filepath.Join(dataDir, "logs"))
-		_ = os.Setenv("MYGO_SHADER_CACHE_DIR", filepath.Join(dataDir, "ShaderCache"))
+	appDataDir, portableMode := platform.AppDataDirInfo()
+	if portableMode {
+		mygo.App.SetPath(mygo.PathUserData, appDataDir)
+		mygo.App.SetPath(mygo.PathCache, filepath.Join(appDataDir, "cache"))
+		mygo.App.SetPath(mygo.PathLogs, filepath.Join(appDataDir, "logs"))
+		_ = os.Setenv("MYGO_SHADER_CACHE_DIR", filepath.Join(appDataDir, "ShaderCache"))
 	}
 	// Force native Dark Mode across Win32 dialogs, DWM borders, and Windows 11 System Mica
 	mygo.Theme.SetSource(mygo.ThemeDark)
 
 	// Multi-instance enabled: each launch opens an independent GPU viewer window for side-by-side comparison.
 	startExe, _ := os.Executable()
-	if resolved, err := filepath.EvalSymlinks(startExe); err == nil && resolved != "" {
-		startExe = resolved
-	}
-	startExe = resolveRelaunchExecutable(runtime.GOOS, startExe, os.Getenv("APPIMAGE"))
 	startDir, _ := os.Getwd()
 	host := &mygoHost{
 		startExe: startExe,
@@ -1153,16 +1149,20 @@ func main() {
 	}
 
 	// Load persisted settings early so CLI image decoding & single-instance IPC can start BEFORE Win32/D3D11 init!
-	state.LoadUserSettings(app.DefaultSettingsPath(), nil)
-	state.SyncDeviceScale(platform.WindowScale(0) * state.Settings.EffectiveUIScale())
+	settingsPath := ""
+	if appDataDir != "" {
+		settingsPath = filepath.Join(appDataDir, "settings.json")
+	}
+	state.LoadUserSettings(settingsPath, nil)
+	initWinScale := platform.WindowScale(0)
+	state.SyncDeviceScale(initWinScale * state.Settings.EffectiveUIScale())
 
 	var parsedCLIArgs parsedCLI
 	var cliPaths []string
 	var cliAction string
 	var forceNewWin bool
 	if len(os.Args) > 1 {
-		wd, _ := os.Getwd()
-		parsedCLIArgs = parseCLIArgsFull(os.Args[1:], wd)
+		parsedCLIArgs = parseCLIArgsFull(os.Args[1:], startDir)
 		cliPaths, cliAction, forceNewWin = parsedCLIArgs.paths, parsedCLIArgs.action, parsedCLIArgs.forceNewWin
 		if cliAction == "health-check" {
 			return
@@ -1213,11 +1213,11 @@ func main() {
 	// crash-log files, old log directory cleanup, or display/IPC background probes so primary
 	// image decoding starts immediately on Frame 0!
 	if runtime.GOOS == "windows" {
-		if initScale := float64(platform.WindowScale(0)); initScale > 0 {
+		if initScale := float64(initWinScale); initScale > 0 {
 			state.SyncFitProxyHint(1280, 820, initScale)
 		}
 	} else if runtime.GOOS == "darwin" {
-		initScale := float64(platform.WindowScale(0))
+		initScale := float64(initWinScale)
 		if initScale < 2.0 {
 			initScale = 2.0
 		}
@@ -1655,13 +1655,22 @@ func main() {
 			scheduleDisplayRefresh(300*time.Millisecond, true)
 		})
 		dispStop := make(chan struct{})
-		watcherStop := platform.WatchDisplayChanges(func() {
-			scheduleDisplayRefresh(250*time.Millisecond, true)
-		})
 		dispWatchMu.Lock()
-		stopDisplayWatcher = watcherStop
 		dispStopCh = dispStop
 		dispWatchMu.Unlock()
+		go func(stopCh <-chan struct{}) {
+			watcherStop := platform.WatchDisplayChanges(func() {
+				scheduleDisplayRefresh(250*time.Millisecond, true)
+			})
+			dispWatchMu.Lock()
+			if dispStopCh != stopCh {
+				dispWatchMu.Unlock()
+				watcherStop()
+				return
+			}
+			stopDisplayWatcher = watcherStop
+			dispWatchMu.Unlock()
+		}(dispStop)
 		go func(stopCh <-chan struct{}) {
 			ticker := time.NewTicker(5 * time.Second)
 			defer ticker.Stop()
@@ -1830,6 +1839,13 @@ func main() {
 
 func relaunchProcess(exePath, workDir string) error {
 	exePath = strings.TrimSpace(exePath)
+	if exePath == "" {
+		return nil
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != "" {
+		exePath = resolved
+	}
+	exePath = resolveRelaunchExecutable(runtime.GOOS, exePath, os.Getenv("APPIMAGE"))
 	if exePath == "" {
 		return nil
 	}

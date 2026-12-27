@@ -131,7 +131,10 @@ func Decode(ctx context.Context, path string) (decoded *Asset, decodeErr error) 
 	}
 
 	format := Sniff(data, path)
+	return decodeBytes(ctx, path, format, data, fileSize)
+}
 
+func decodeBytes(ctx context.Context, path string, format Format, data []byte, fileSize int64) (*Asset, error) {
 	// Check registered L2/L3/L4 decoders first.
 	registryMu.RLock()
 	extHandler := extraDecoders[format]
@@ -173,6 +176,108 @@ func Decode(ctx context.Context, path string) (decoded *Asset, decodeErr error) 
 		}
 		return nil, fmt.Errorf("unsupported image format %q: %s", format, path)
 	}
+}
+
+// DecodeForDisplay decodes path in a single disk read: when maxSide > 0 and the image qualifies
+// as a large static 8-bit SDR image (>4.5MP), it returns a fast screen-fit FitProxy Asset;
+// otherwise it falls straight through to full-resolution decode on the already-read byte buffer
+// without re-reading disk or re-probing WIC.
+func DecodeForDisplay(ctx context.Context, path string, maxSide int) (decoded *Asset, decodeErr error) {
+	if maxSide <= 0 {
+		return Decode(ctx, path)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var (
+		data     []byte
+		fileSize int64
+		modTime  time.Time
+		err      error
+	)
+	if archive.IsVirtualPath(path) {
+		data, err = archive.ReadEntry(ctx, path, maxDecodeFileBytes)
+		if err != nil {
+			return nil, err
+		}
+		fileSize = int64(len(data))
+	} else {
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			return nil, statErr
+		}
+		modTime = info.ModTime()
+		defer func() {
+			if decoded != nil && decoded.SourceModified.IsZero() {
+				decoded.SourceModified = modTime
+			}
+		}()
+
+		// Fast-path Camera RAW files via seekable stream so 40-100MB sensor payloads are never read into RAM.
+		if isRAWCandidateExt(path) || info.Size() > 8*1024*1024 {
+			if f, openErr := os.Open(path); openErr == nil {
+				var head [32]byte
+				n, _ := io.ReadFull(f, head[:])
+				_ = f.Close()
+				if n > 0 && Sniff(head[:n], path) == FormatRAW {
+					if IsRAWFastProxyCandidate(path) {
+						if proxy, perr := DecodeRAWFitProxy(ctx, path); perr != nil || proxy != nil {
+							return proxy, perr
+						}
+					}
+					return decodeRAWFile(ctx, path, info.Size())
+				}
+			}
+		}
+
+		if info.Size() > maxDecodeFileBytes {
+			return nil, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", info.Size()>>20, maxDecodeFileBytes>>20)
+		}
+		data, err = os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		fileSize = info.Size()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	format := Sniff(data, path)
+	if proxy, perr := decodeFitProxyBytes(ctx, path, format, data, fileSize, modTime, maxSide); perr != nil || proxy != nil {
+		return proxy, perr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return decodeBytes(ctx, path, format, data, fileSize)
+}
+
+// peekLocalFileFitProxyEligible checks image dimensions directly from an open local file header
+// (reading only a few KB) so DecodeFitProxy rejects <=4.5MP / <=maxSide images without calling os.ReadFile.
+func peekLocalFileFitProxyEligible(f *os.File, format Format, maxSide int) bool {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return true
+	}
+	var (
+		cfg image.Config
+		err error
+	)
+	switch format {
+	case FormatJPEG, FormatPNG, FormatWebP, FormatBMP:
+		cfg, _, err = image.DecodeConfig(f)
+	case FormatHEIC:
+		cfg, err = heic.DecodeConfig(f)
+	case FormatAVIF:
+		cfg, err = avif.DecodeConfig(f)
+	default:
+		return true
+	}
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return true
+	}
+	_, _, ok := fitProxyDims(cfg.Width, cfg.Height, maxSide)
+	return ok
 }
 
 // DecodeFitProxy decodes a large static 8-bit SDR image (>4.5MP) directly scaled to <=maxSide
@@ -217,15 +322,21 @@ func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, erro
 		if f, openErr := os.Open(path); openErr == nil {
 			var head [32]byte
 			n, _ := io.ReadFull(f, head[:])
-			_ = f.Close()
 			if n > 0 {
-				switch Sniff(head[:n], path) {
+				sniffed := Sniff(head[:n], path)
+				switch sniffed {
 				case FormatJPEG, FormatPNG, FormatWebP, FormatBMP,
 					FormatHEIC, FormatAVIF, FormatJXL, FormatTIFF, FormatPSD:
+					if !peekLocalFileFitProxyEligible(f, sniffed, maxSide) {
+						_ = f.Close()
+						return nil, nil
+					}
 				default:
+					_ = f.Close()
 					return nil, nil
 				}
 			}
+			_ = f.Close()
 		}
 		data, err = os.ReadFile(path)
 		if err != nil {
@@ -236,8 +347,10 @@ func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, erro
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	return decodeFitProxyBytes(ctx, path, Sniff(data, path), data, fileSize, modTime, maxSide)
+}
 
-	format := Sniff(data, path)
+func decodeFitProxyBytes(ctx context.Context, path string, format Format, data []byte, fileSize int64, modTime time.Time, maxSide int) (*Asset, error) {
 	switch format {
 	case FormatHEIC, FormatAVIF, FormatJXL:
 		return decodeNextGenFitProxy(ctx, path, format, data, fileSize, modTime, maxSide)
@@ -252,13 +365,24 @@ func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, erro
 	if format == FormatBMP {
 		data = wrapHeaderlessDIB(data)
 	}
-	if err := checkImageConfigBounds(data); err != nil {
-		return nil, err
+	cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(data))
+	if cfgErr == nil {
+		if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxDecodeDim || cfg.Height > maxDecodeDim ||
+			uint64(cfg.Width)*uint64(cfg.Height) > maxDecodePixels {
+			return nil, fmt.Errorf("image dimensions %dx%d exceed safe decode limit", cfg.Width, cfg.Height)
+		}
+		// Reject <=4.5MP / <=maxSide / extreme-aspect images before scanning ICC/EXIF or opening WIC.
+		if _, _, ok := fitProxyDims(cfg.Width, cfg.Height, maxSide); !ok {
+			return nil, nil
+		}
 	}
 	if format == FormatJPEG && isUltraHDRJPEGCandidate(data) {
 		return nil, nil
 	}
 	if format == FormatPNG {
+		if hasPNGacTL(data) {
+			return nil, nil
+		}
 		if _, tr := radiance.PNGColor(data); tr == 16 || tr == 18 {
 			return nil, nil
 		}
@@ -275,7 +399,7 @@ func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, erro
 	o := readEXIFOrientation(data)
 	nativeRGBA, hasAlpha, channels, origW, origH, oriented := decodeFastNativeFitProxyOriented(data, format, o, maxSide)
 	if nativeRGBA == nil {
-		if format == FormatJPEG || format == FormatBMP {
+		if format == FormatJPEG || format == FormatBMP || format == FormatPNG || format == FormatWebP {
 			return decodeRasterFitProxyFallback(ctx, path, format, data, fileSize, modTime, o, maxSide, embeddedICC)
 		}
 		return nil, nil

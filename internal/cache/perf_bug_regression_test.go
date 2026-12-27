@@ -277,3 +277,68 @@ func TestFastCbrtF32AndPaletteParity(t *testing.T) {
 		}
 	}
 }
+
+func TestRingCacheFitOrFullDecodeAvoidsDoubleDecodeAndUpgrades(t *testing.T) {
+	var fitOrFullCalls atomic.Int32
+	var fullCalls atomic.Int32
+
+	rc := NewRingCache(1, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		fullCalls.Add(1)
+		return decoder.AssetFromImage(path, decoder.FormatPNG, "PNG", 1024, image.NewRGBA(image.Rect(0, 0, 32, 32))), nil
+	}, nil)
+	defer rc.Clear()
+
+	rc.PrimaryFitOnDemand = true
+	rc.FitProxyMaxSide = func() int { return 1200 }
+	rc.FitOrFullDecode = func(ctx context.Context, path string, maxSide int) (*decoder.Asset, error) {
+		fitOrFullCalls.Add(1)
+		if filepath.Base(path) == "large.png" {
+			a := decoder.AssetFromImage(path, decoder.FormatPNG, "PNG", 1024, image.NewRGBA(image.Rect(0, 0, 2400, 2000)))
+			a.DemoteToFitProxy(1200)
+			return a, nil
+		}
+		return decoder.AssetFromImage(path, decoder.FormatPNG, "PNG", 1024, image.NewRGBA(image.Rect(0, 0, 16, 16))), nil
+	}
+
+	dir := t.TempDir()
+	smallPath := filepath.Join(dir, "small.png")
+	largePath := filepath.Join(dir, "large.png")
+
+	// 1. Small image via FitOrFullDecode: must invoke FitOrFullDecode once and NEVER fall back to decode().
+	rc.SyncWindow([]string{smallPath})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, a, _ := rc.Get(smallPath); st == StateReady && a != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if fitOrFullCalls.Load() != 1 || fullCalls.Load() != 0 {
+		t.Fatalf("expected 1 FitOrFullDecode and 0 fallback full decode calls for small image, got fitOrFull=%d full=%d",
+			fitOrFullCalls.Load(), fullCalls.Load())
+	}
+
+	// 2. Large image returns FitProxy via FitOrFullDecode; RequestFullRes upgrades cleanly via decode().
+	rc.SyncWindow([]string{largePath})
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, a, _ := rc.Get(largePath); st == StateReady && a != nil && a.IsFitProxy() {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if fitOrFullCalls.Load() != 2 || fullCalls.Load() != 0 {
+		t.Fatalf("expected 2 FitOrFullDecode and 0 full decode calls before RequestFullRes, got fitOrFull=%d full=%d",
+			fitOrFullCalls.Load(), fullCalls.Load())
+	}
+
+	rc.RequestFullRes(largePath)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, a, _ := rc.Get(largePath); st == StateReady && a != nil && !a.IsFitProxy() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("RequestFullRes did not upgrade large.png FitProxy (fullCalls=%d)", fullCalls.Load())
+}

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"image/color"
@@ -735,5 +736,81 @@ func TestAsyncSVGRasterDefersDisposeToUIThread(t *testing.T) {
 	uiApp.asyncPrepMu.Unlock()
 	if rem != 0 {
 		t.Fatalf("expected View(c) to drain deferredDispose, %d items remain", rem)
+	}
+}
+
+func TestFilmstripSkipsDuplicateDecodeWhileRingCacheLoadsNeighbor(t *testing.T) {
+	dir := t.TempDir()
+	p0 := filepath.Join(dir, "00_cur.png")
+	p1 := filepath.Join(dir, "01_next.png")
+	writeTestPNG(t, p0, 64, 64, color.RGBA{200, 60, 40, 255})
+	writeTestPNG(t, p1, 64, 64, color.RGBA{40, 180, 90, 255})
+
+	blockNeighbor := make(chan struct{})
+	neighborStarted := make(chan struct{}, 1)
+	decodeFn := func(ctx context.Context, path string) (*decoder.Asset, error) {
+		if path == p1 {
+			select {
+			case neighborStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-blockNeighbor:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return decoder.Decode(ctx, path)
+	}
+
+	st := app.NewState(&fakeHost{})
+	st.Lang = i18n.LangEN
+	st.Settings.ShowFilmstrip = true
+	st.Cache.Clear()
+	st.Cache = cache.NewRingCache(2, 2, decodeFn, nil)
+	uiApp := NewAppUI(st)
+	t.Cleanup(func() {
+		select {
+		case <-blockNeighbor:
+		default:
+			close(blockNeighbor)
+		}
+		st.Cache.Clear()
+		uiApp.thumbStore.Clear()
+	})
+
+	if !st.OpenPaths([]string{p0, p1}) {
+		t.Fatal("OpenPaths returned false")
+	}
+	waitReady(t, st)
+	select {
+	case <-neighborStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for RingCache neighbor prefetch to start")
+	}
+
+	// Render filmstrip while p1 is still StateLoading in RingCache:
+	// filmstrip must NOT trigger a redundant thumbStore disk decode for p1.
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	for range 3 {
+		tt.Frame()
+		time.Sleep(15 * time.Millisecond)
+	}
+	if bmp := uiApp.thumbStore.PeekBitmap(p1); bmp != nil {
+		t.Fatal("filmstrip triggered redundant thumbStore disk decode while RingCache was already loading p1")
+	}
+
+	// Unblock RingCache; once p1 finishes, filmstrip seeds thumbStore zero-I/O from cachedAsset.Thumb.
+	close(blockNeighbor)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st1, a1, _ := st.Cache.Get(p1); st1 == cache.StateReady && a1 != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	tt.Frame()
+	if bmp := uiApp.thumbStore.PeekBitmap(p1); bmp == nil {
+		t.Fatal("expected filmstrip to seed thumbStore zero-I/O once RingCache neighbor finished")
 	}
 }

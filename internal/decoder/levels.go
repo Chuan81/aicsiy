@@ -321,7 +321,7 @@ func (a *Asset) DisplayBitmap(shrink float64) *ui.Bitmap {
 	}
 	if a.HasDeferredSubMips() {
 		a.SetDeferSubMips(false)
-		a.PrepareDisplayLevels()
+		getAssetTileAux(a).subMipsDeferred.Store(false)
 	}
 	bw, bh := baseBmp.Size()
 	if bw <= 1 && bh <= 1 {
@@ -421,6 +421,11 @@ func (a *Asset) DisplayBitmap(shrink float64) *ui.Bitmap {
 			a.levels = append(a.levels, dst)
 		} else {
 			a.levels[lvl] = dst
+		}
+		// Drop previous intermediate CPU slice once a deeper level is built so lazy zoom-out
+		// never pins extra intermediate mip RAM alongside levelBitmaps.
+		if lvl > 0 && lvl-1 < len(a.levels) {
+			a.levels[lvl-1] = nil
 		}
 		if lvl == len(a.levelBitmaps) {
 			a.levelBitmaps = append(a.levelBitmaps, bmp)
@@ -553,7 +558,7 @@ func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 				out[d+2] = 6*(b0+b5) - 35*(b1+b4) + 157*(b2+b3)
 			}
 		}
-		runRowsRange(dh, func(y0, y1 int) {
+		runRowsRangePixels(dw, dh, 262144, func(y0, y1 int) {
 			if y0 >= y1 {
 				return
 			}
@@ -708,7 +713,7 @@ func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 		}
 	}
 
-	runRowsRange(dh, func(y0, y1 int) {
+	runRowsRangePixels(dw, dh, 262144, func(y0, y1 int) {
 		if y0 >= y1 {
 			return
 		}
@@ -3168,18 +3173,21 @@ func (a *Asset) FloatBitmap(shrink float64) *ui.Bitmap {
 	return bmp
 }
 
+const maxRowWorkers = 6
+
 func runRowsRange(h int, fn func(y0, y1 int)) {
 	if h <= 0 {
 		return
 	}
-	workers := min(runtime.GOMAXPROCS(0), max(1, h/32))
+	workers := min(runtime.GOMAXPROCS(0), maxRowWorkers, max(1, h/64))
 	if workers <= 1 {
 		fn(0, h)
 		return
 	}
 	rows := (h + workers - 1) / workers
+	firstEnd := min(h, rows)
 	var wg sync.WaitGroup
-	for first := 0; first < h; first += rows {
+	for first := firstEnd; first < h; first += rows {
 		last := min(h, first+rows)
 		wg.Add(1)
 		go func(y0, y1 int) {
@@ -3187,5 +3195,38 @@ func runRowsRange(h int, fn func(y0, y1 int)) {
 			fn(y0, y1)
 		}(first, last)
 	}
+	fn(0, firstEnd)
+	wg.Wait()
+}
+
+// runRowsRangePixels parallelizes row processing only when total pixel work justifies
+// goroutine fan-out, capping concurrency to prevent L3/scheduler thrash while executing
+// chunk 0 inline on the caller goroutine.
+func runRowsRangePixels(w, h, minPixelsPerWorker int, fn func(y0, y1 int)) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	if minPixelsPerWorker <= 0 {
+		minPixelsPerWorker = 262144
+	}
+	totalPixels := int64(w) * int64(h)
+	byPixels := int(totalPixels / int64(minPixelsPerWorker))
+	workers := min(runtime.GOMAXPROCS(0), maxRowWorkers, max(1, h/32), max(1, byPixels))
+	if workers <= 1 {
+		fn(0, h)
+		return
+	}
+	rows := (h + workers - 1) / workers
+	firstEnd := min(h, rows)
+	var wg sync.WaitGroup
+	for first := firstEnd; first < h; first += rows {
+		last := min(h, first+rows)
+		wg.Add(1)
+		go func(y0, y1 int) {
+			defer wg.Done()
+			fn(y0, y1)
+		}(first, last)
+	}
+	fn(0, firstEnd)
 	wg.Wait()
 }

@@ -67,3 +67,18 @@ func TestWindowsWCSDisplayICCAndWatcher(t *testing.T) {
 	// Second stop must be a safe idempotent no-op.
 	stop()
 }
+
+func TestDirPushWatcherNonBlockingEarlyStop(t *testing.T) {
+	dir := t.TempDir()
+	// Verify rapid creation + SetDir + immediate Stop (before pump finishes HWND init) is race-free
+	// and never blocks startup or deadlocks shutdown.
+	for range 5 {
+		w := NewDirPushWatcher(func(DirChangeEvent) {})
+		if w == nil {
+			t.Skip("DirPushWatcher unavailable in this environment")
+		}
+		w.SetDir(dir)
+		w.Stop()
+		w.Stop()
+	}
+}

@@ -42,8 +42,11 @@ type wicJob struct {
 const wicErrComponentNotFound uint32 = 0x88982F50
 
 var (
-	wicPoolOnce    sync.Once
+	wicPoolMu      sync.Mutex
 	wicJobs        chan wicJob
+	wicWorkers     int
+	wicMaxWorkers  int
+	wicIdleWorkers atomic.Int32
 	wicAVIFMissing atomic.Bool
 	wicHEICMissing atomic.Bool
 
@@ -71,24 +74,32 @@ func putStripBuf(bp *[]byte) {
 
 // withWICFactory executes fn on a persistent COM-initialized worker thread holding a cached
 // IWICImagingFactory (eliminating per-image CoInitializeEx/CoCreateInstance/LockOSThread overhead).
+// Workers are spawned lazily on demand so cold startup only creates 1 COM thread instead of 6.
 func withWICFactory(fn func(factory uintptr)) {
-	wicPoolOnce.Do(func() {
-		workers := min(max(runtime.GOMAXPROCS(0)/2, 4), 6)
-		wicJobs = make(chan wicJob, workers*2)
-		for range workers {
-			go wicWorkerLoop()
-		}
-	})
 	done := make(chan struct{})
-	wicJobs <- wicJob{fn: fn, done: done}
+	job := wicJob{fn: fn, done: done}
+
+	wicPoolMu.Lock()
+	if wicJobs == nil {
+		wicMaxWorkers = min(max(runtime.GOMAXPROCS(0)/2, 2), 4)
+		wicJobs = make(chan wicJob, wicMaxWorkers*2)
+	}
+	ch := wicJobs
+	if wicWorkers < wicMaxWorkers && (wicWorkers == 0 || wicIdleWorkers.Load() == 0) {
+		wicWorkers++
+		go wicWorkerLoop(ch)
+	}
+	wicPoolMu.Unlock()
+
+	ch <- job
 	<-done
 }
 
-func wicWorkerLoop() {
+func wicWorkerLoop(ch <-chan wicJob) {
 	runtime.LockOSThread()
 	hr, _, _ := ole.NewProc("CoInitializeEx").Call(0, 0)
 	if wincom.Failed(hr) && uint32(hr) != 0x80010106 {
-		for job := range wicJobs {
+		for job := range ch {
 			close(job.done)
 		}
 		return
@@ -102,12 +113,18 @@ func wicWorkerLoop() {
 		uintptr(unsafe.Pointer(&factory)),
 	)
 	if wincom.Failed(hr) || factory == 0 {
-		for job := range wicJobs {
+		for job := range ch {
 			close(job.done)
 		}
 		return
 	}
-	for job := range wicJobs {
+	for {
+		wicIdleWorkers.Add(1)
+		job, ok := <-ch
+		wicIdleWorkers.Add(-1)
+		if !ok {
+			return
+		}
 		job.fn(factory)
 		close(job.done)
 	}
@@ -371,11 +388,14 @@ func decodeFastNativeRGBACapped(data []byte, format Format) (out *image.RGBA, ha
 
 // decodeFastNativeFitProxyOriented decodes large (>4.5MP) 8-bit SDR images via WIC directly
 // downscaled to <=maxSide through IWICBitmapScaler (Fant) for JPEG/JXR/BMP/TIFF or single-pass
-// strip downsampling for HEIC/AVIF (avoiding WebP/PNG/HEIC/AVIF multi-pass scaler pathologies)
-// and fuses EXIF orientation in a single pass. Returns nil for small images, high-bit-depth/CMYK
-// inputs, WebP/PNG, or extreme aspect ratios so callers decode cleanly.
+// streaming strip downsampling directly into premultiplied RGBA for PNG/WebP/HEIC/AVIF (avoiding
+// multi-pass scaler pathologies, full-frame 96-192 MiB allocations, and Lanczos-3 mip storms).
+// Returns nil for small images, high-bit-depth/CMYK inputs, or extreme aspect ratios.
 func decodeFastNativeFitProxyOriented(data []byte, format Format, orient, maxSide int) (out *image.RGBA, hasAlpha bool, channels, origW, origH int, oriented bool) {
-	if maxSide <= 0 || format == FormatWebP || format == FormatPNG {
+	if maxSide <= 0 {
+		return nil, false, 0, 0, 0, false
+	}
+	if format == FormatPNG && hasPNGacTL(data) {
 		return nil, false, 0, 0, 0, false
 	}
 	if format == FormatAVIF {
@@ -412,12 +432,15 @@ func decodeFastNativeFitProxyOriented(data []byte, format Format, orient, maxSid
 			return
 		}
 		var rgba *image.RGBA
-		if format == FormatHEIC || format == FormatAVIF {
-			// Stream sequential <=6 MiB strips via wicStripPool instead of IWICBitmapScaler
-			// so Windows HEIF/AV1 codecs never trigger multi-pass re-decoding stalls.
-			// Windows HEIF/AV1 WIC codecs already apply container rotation.
-			if nrgba := copyAndDownsampleWICThumb(factory, frame, iw, ih, pf, maxSide); nrgba != nil {
-				rgba = premulOwnedNRGBAToRGBA(nrgba)
+		var stripAlpha bool
+		usedStrip := false
+		if format == FormatHEIC || format == FormatAVIF || format == FormatPNG || format == FormatWebP {
+			// Stream sequential <=6 MiB strips via wicStripPool directly into premultiplied RGBA
+			// instead of IWICBitmapScaler so PNG/WebP/HEIF/AV1 WIC codecs stay single-pass.
+			rgba, stripAlpha = copyAndDownsampleWICFitRGBA(factory, frame, iw, ih, pf, maxSide)
+			usedStrip = true
+			if format == FormatHEIC || format == FormatAVIF {
+				// Windows HEIF/AV1 WIC codecs already apply container rotation.
 				oriented = true
 			}
 		} else {
@@ -437,7 +460,7 @@ func decodeFastNativeFitProxyOriented(data []byte, format Format, orient, maxSid
 			return
 		}
 		origW, origH = iw, ih
-		if !oriented && orient >= 2 && orient <= 8 {
+		if !usedStrip && !oriented && orient >= 2 && orient <= 8 {
 			oriented = true
 			if orient >= 5 {
 				origW, origH = origH, origW
@@ -447,6 +470,11 @@ func decodeFastNativeFitProxyOriented(data []byte, format Format, orient, maxSid
 		alpha := false
 		if pf == wicPix8bppGray {
 			ch = 1
+		} else if usedStrip {
+			alpha = stripAlpha
+			if alpha {
+				ch = 4
+			}
 		} else if format != FormatJPEG && pf != wicPix24bppBGR && pf != wicPix24bppRGB && pf != wicPix32bppBGR {
 			alpha = sampleAlphaGrid(rgba, rgba.Bounds())
 			if alpha {
@@ -863,6 +891,366 @@ func scaleWICThumbnailDirect(factory, src uintptr, sw, sh, maxSide int) *image.R
 		}
 	}
 	return copyWICSourceToRGBA(factory, src, sw, sh)
+}
+
+// copyAndDownsampleWICFitRGBA streams sequential <=6 MiB strips from WIC into a pooled buffer and
+// downsamples directly into a premultiplied *image.RGBA of longest side <=maxSide with zero full-frame
+// accumulator allocation (interior rows accumulate in CPU registers directly into dst.Pix, while only
+// the ~1 row straddling each strip boundary uses a tiny per-row carry buffer).
+func copyAndDownsampleWICFitRGBA(factory, frame uintptr, sw, sh int, pf syscall.GUID, maxSide int) (*image.RGBA, bool) {
+	if sw <= 0 || sh <= 0 || sw > maxDecodeDim || sh > maxDecodeDim || uint64(sw)*uint64(sh) > maxDecodePixels {
+		return nil, false
+	}
+	src := frame
+	srcPF := pf
+	is24 := false
+	isBGR24 := false
+	var rowBytes int
+
+	switch pf {
+	case wicPix24bppBGR, wicPix24bppRGB:
+		is24 = true
+		isBGR24 = pf == wicPix24bppBGR
+		rowBytes = (sw*3 + 3) &^ 3
+	case wicPix32bppBGRA, wicPix32bppRGBA, wicPix32bppPBGRA, wicPix32bppPRGBA, wicPix32bppBGR:
+		rowBytes = sw * 4
+	default:
+		var converter uintptr
+		if wincom.Failed(wincom.Call(factory, 10, uintptr(unsafe.Pointer(&converter)))) {
+			return nil, false
+		}
+		defer wincom.Release(converter)
+		srcPF = wicPix32bppPBGRA
+		if wincom.Failed(wincom.Call(converter, 8, frame, uintptr(unsafe.Pointer(&wicPix32bppPBGRA)), 0, 0, 0, 0)) {
+			srcPF = wicPix32bppBGRA
+			if wincom.Failed(wincom.Call(converter, 8, frame, uintptr(unsafe.Pointer(&wicPix32bppBGRA)), 0, 0, 0, 0)) {
+				return nil, false
+			}
+		}
+		src = converter
+		rowBytes = sw * 4
+	}
+	if rowBytes <= 0 {
+		return nil, false
+	}
+
+	dw, dh := maxSide, maxSide
+	if sw >= sh {
+		dh = max(int(math.Round(float64(sh)*float64(maxSide)/float64(sw))), 1)
+	} else {
+		dw = max(int(math.Round(float64(sw)*float64(maxSide)/float64(sh))), 1)
+	}
+	ratio := math.Max(float64(sw)/float64(dw), float64(sh)/float64(dh))
+	k := min(max(int(math.Ceil(ratio)), 1), 4)
+	fx, fy := float64(sw)/float64(dw), float64(sh)/float64(dh)
+	pixStride := 4
+	if is24 {
+		pixStride = 3
+	}
+	cols := make([]int, dw*k)
+	for ox := 0; ox < dw; ox++ {
+		for i := 0; i < k; i++ {
+			x := int((float64(ox) + (float64(i)+0.5)/float64(k)) * fx)
+			cols[ox*k+i] = min(x, sw-1) * pixStride
+		}
+	}
+	sampleY := make([]int, dh*k)
+	for oy := 0; oy < dh; oy++ {
+		for j := 0; j < k; j++ {
+			y := int((float64(oy) + (float64(j)+0.5)/float64(k)) * fy)
+			sampleY[oy*k+j] = min(y, sh-1)
+		}
+	}
+
+	const maxStripBytes = 6 << 20
+	stripRows := min(sh, max(1, maxStripBytes/rowBytes))
+	bp := getStripBuf(rowBytes * stripRows)
+	defer putStripBuf(bp)
+
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	nSamples := uint32(k * k)
+	halfSamples := nSamples / 2
+	straightDenom := 255 * nSamples
+	straightHalf := straightDenom / 2
+	isBGR32 := srcPF == wicPix32bppBGRA || srcPF == wicPix32bppPBGRA || srcPF == wicPix32bppBGR
+	isPremul := srcPF == wicPix32bppPRGBA || srcPF == wicPix32bppPBGRA
+	isOpaque := is24 || srcPF == wicPix32bppBGR
+
+	var anyAlpha atomic.Bool
+	// carry holds partial accumulators ONLY for the ~1-2 rows straddling a strip boundary.
+	carry := make(map[int][]uint32, 4)
+
+	finalizeCarryRow := func(oy int, accRow []uint32) {
+		dRow := dst.Pix[oy*dst.Stride : oy*dst.Stride+dw*4]
+		localAlpha := false
+		for ox := 0; ox < dw; ox++ {
+			o := ox * 4
+			sr, sg, sb, sa := accRow[o+0], accRow[o+1], accRow[o+2], accRow[o+3]
+			if isOpaque {
+				dRow[o+0] = uint8((sr + halfSamples) / nSamples)
+				dRow[o+1] = uint8((sg + halfSamples) / nSamples)
+				dRow[o+2] = uint8((sb + halfSamples) / nSamples)
+				dRow[o+3] = 255
+				continue
+			}
+			a := (sa + halfSamples) / nSamples
+			if a == 0 {
+				localAlpha = true
+				clear(dRow[o : o+4])
+				continue
+			}
+			if a < 255 {
+				localAlpha = true
+			}
+			var r, g, b uint32
+			if isPremul {
+				r = (sr + halfSamples) / nSamples
+				g = (sg + halfSamples) / nSamples
+				b = (sb + halfSamples) / nSamples
+			} else {
+				r = (sr + straightHalf) / straightDenom
+				g = (sg + straightHalf) / straightDenom
+				b = (sb + straightHalf) / straightDenom
+			}
+			dRow[o+0] = uint8(min(r, a))
+			dRow[o+1] = uint8(min(g, a))
+			dRow[o+2] = uint8(min(b, a))
+			dRow[o+3] = uint8(a)
+		}
+		if localAlpha {
+			anyAlpha.Store(true)
+		}
+	}
+
+	accumBoundaryRow := func(oy int, strip []byte, sy0, sy1 int) {
+		accRow := carry[oy]
+		if accRow == nil {
+			accRow = make([]uint32, dw*4)
+			carry[oy] = accRow
+		}
+		for j := 0; j < k; j++ {
+			y := sampleY[oy*k+j]
+			if y < sy0 || y >= sy1 {
+				continue
+			}
+			rb := (y - sy0) * rowBytes
+			if is24 {
+				for ox := 0; ox < dw; ox++ {
+					var sr, sg, sb uint32
+					for _, coff := range cols[ox*k : ox*k+k] {
+						off := rb + coff
+						if isBGR24 {
+							sb += uint32(strip[off+0])
+							sg += uint32(strip[off+1])
+							sr += uint32(strip[off+2])
+						} else {
+							sr += uint32(strip[off+0])
+							sg += uint32(strip[off+1])
+							sb += uint32(strip[off+2])
+						}
+					}
+					o := ox * 4
+					accRow[o+0] += sr
+					accRow[o+1] += sg
+					accRow[o+2] += sb
+				}
+			} else {
+				for ox := 0; ox < dw; ox++ {
+					var sr, sg, sb, sa uint32
+					for _, coff := range cols[ox*k : ox*k+k] {
+						off := rb + coff
+						r, g, b := uint32(strip[off+0]), uint32(strip[off+1]), uint32(strip[off+2])
+						if isBGR32 {
+							r, b = b, r
+						}
+						if isOpaque {
+							sr += r
+							sg += g
+							sb += b
+							continue
+						}
+						a := uint32(strip[off+3])
+						if isPremul {
+							sr += r
+							sg += g
+							sb += b
+						} else {
+							sr += r * a
+							sg += g * a
+							sb += b * a
+						}
+						sa += a
+					}
+					o := ox * 4
+					accRow[o+0] += sr
+					accRow[o+1] += sg
+					accRow[o+2] += sb
+					accRow[o+3] += sa
+				}
+			}
+		}
+		if sampleY[oy*k+k-1] < sy1 {
+			finalizeCarryRow(oy, accRow)
+			delete(carry, oy)
+		}
+	}
+
+	oyCursor := 0
+	for sy0 := 0; sy0 < sh; sy0 += stripRows {
+		rows := min(stripRows, sh-sy0)
+		sy1 := sy0 + rows
+		for oyCursor < dh && sampleY[oyCursor*k+k-1] < sy0 {
+			oyCursor++
+		}
+		if oyCursor >= dh {
+			break
+		}
+		strip := (*bp)[:rowBytes*rows]
+		rect := [4]int32{0, int32(sy0), int32(sw), int32(rows)}
+		if wincom.Failed(wincom.Call(src, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(len(strip)), uintptr(unsafe.Pointer(&strip[0])))) {
+			return nil, false
+		}
+		oyEnd := oyCursor
+		for oyEnd < dh && sampleY[oyEnd*k] < sy1 {
+			oyEnd++
+		}
+		if oyEnd <= oyCursor {
+			continue
+		}
+
+		// Partition [oyCursor, oyEnd) into leading boundary, fully-contained interior, and trailing boundary.
+		innerStart := oyCursor
+		for innerStart < oyEnd && sampleY[innerStart*k] < sy0 {
+			accumBoundaryRow(innerStart, strip, sy0, sy1)
+			innerStart++
+		}
+		innerEnd := oyEnd
+		for innerEnd > innerStart && sampleY[(innerEnd-1)*k+k-1] >= sy1 {
+			innerEnd--
+		}
+		if innerEnd > innerStart {
+			nRows := innerEnd - innerStart
+			processInner := func(idx0, idx1 int) {
+				var rowBase [4]int
+				localAlpha := false
+				for oy := innerStart + idx0; oy < innerStart+idx1; oy++ {
+					for j := 0; j < k; j++ {
+						rowBase[j] = (sampleY[oy*k+j] - sy0) * rowBytes
+					}
+					dRow := dst.Pix[oy*dst.Stride : oy*dst.Stride+dw*4]
+					if is24 {
+						for ox := 0; ox < dw; ox++ {
+							var sr, sg, sb uint32
+							cSlice := cols[ox*k : ox*k+k]
+							if isBGR24 {
+								for j := 0; j < k; j++ {
+									rb := rowBase[j]
+									for _, coff := range cSlice {
+										off := rb + coff
+										sb += uint32(strip[off+0])
+										sg += uint32(strip[off+1])
+										sr += uint32(strip[off+2])
+									}
+								}
+							} else {
+								for j := 0; j < k; j++ {
+									rb := rowBase[j]
+									for _, coff := range cSlice {
+										off := rb + coff
+										sr += uint32(strip[off+0])
+										sg += uint32(strip[off+1])
+										sb += uint32(strip[off+2])
+									}
+								}
+							}
+							o := ox * 4
+							dRow[o+0] = uint8((sr + halfSamples) / nSamples)
+							dRow[o+1] = uint8((sg + halfSamples) / nSamples)
+							dRow[o+2] = uint8((sb + halfSamples) / nSamples)
+							dRow[o+3] = 255
+						}
+					} else if isOpaque {
+						for ox := 0; ox < dw; ox++ {
+							var sr, sg, sb uint32
+							cSlice := cols[ox*k : ox*k+k]
+							for j := 0; j < k; j++ {
+								rb := rowBase[j]
+								for _, coff := range cSlice {
+									off := rb + coff
+									sb += uint32(strip[off+0])
+									sg += uint32(strip[off+1])
+									sr += uint32(strip[off+2])
+								}
+							}
+							o := ox * 4
+							dRow[o+0] = uint8((sr + halfSamples) / nSamples)
+							dRow[o+1] = uint8((sg + halfSamples) / nSamples)
+							dRow[o+2] = uint8((sb + halfSamples) / nSamples)
+							dRow[o+3] = 255
+						}
+					} else {
+						for ox := 0; ox < dw; ox++ {
+							var sr, sg, sb, sa uint32
+							cSlice := cols[ox*k : ox*k+k]
+							for j := 0; j < k; j++ {
+								rb := rowBase[j]
+								for _, coff := range cSlice {
+									off := rb + coff
+									r, g, b := uint32(strip[off+0]), uint32(strip[off+1]), uint32(strip[off+2])
+									if isBGR32 {
+										r, b = b, r
+									}
+									a := uint32(strip[off+3])
+									if isPremul {
+										sr += r
+										sg += g
+										sb += b
+									} else {
+										sr += r * a
+										sg += g * a
+										sb += b * a
+									}
+									sa += a
+								}
+							}
+							o := ox * 4
+							a := (sa + halfSamples) / nSamples
+							if a == 0 {
+								localAlpha = true
+								clear(dRow[o : o+4])
+								continue
+							}
+							if a < 255 {
+								localAlpha = true
+							}
+							var r, g, b uint32
+							if isPremul {
+								r = (sr + halfSamples) / nSamples
+								g = (sg + halfSamples) / nSamples
+								b = (sb + halfSamples) / nSamples
+							} else {
+								r = (sr + straightHalf) / straightDenom
+								g = (sg + straightHalf) / straightDenom
+								b = (sb + straightHalf) / straightDenom
+							}
+							dRow[o+0] = uint8(min(r, a))
+							dRow[o+1] = uint8(min(g, a))
+							dRow[o+2] = uint8(min(b, a))
+							dRow[o+3] = uint8(a)
+						}
+					}
+				}
+				if localAlpha {
+					anyAlpha.Store(true)
+				}
+			}
+			runRowsRangePixels(dw, nRows, 262144, processInner)
+		}
+		for oy := innerEnd; oy < oyEnd; oy++ {
+			accumBoundaryRow(oy, strip, sy0, sy1)
+		}
+	}
+	return dst, anyAlpha.Load()
 }
 
 // copyAndDownsampleWICThumb streams sequential <=6 MiB strips from WIC into a pooled buffer and
@@ -1328,7 +1716,7 @@ func unpack24StripOriented(strip, dstPix []byte, sw, sh, yBase, rows, srcStride,
 		return
 	}
 	if orient <= 4 {
-		runRowsRange(rows, func(y0, y1 int) {
+		runRowsRangePixels(sw, rows, 393216, func(y0, y1 int) {
 			for ly := y0; ly < y1; ly++ {
 				src := strip[ly*srcStride : ly*srcStride+sw*3]
 				dy := yBase + ly
@@ -1495,7 +1883,7 @@ func unpack24Strip(strip, dstBase []byte, w, rows, srcStride, dstStride int, isB
 	if w <= 0 || rows <= 0 {
 		return
 	}
-	runRowsRange(rows, func(y0, y1 int) {
+	runRowsRangePixels(w, rows, 393216, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			src := strip[y*srcStride : y*srcStride+w*3]
 			dst := dstBase[y*dstStride : y*dstStride+w*4]
@@ -1619,7 +2007,7 @@ func unpack32StripOriented(strip, dstPix []byte, sw, sh, yBase, rows, srcStride,
 	}
 	isDirectPRGBA := pf == wicPix32bppPRGBA
 	if orient <= 4 {
-		runRowsRange(rows, func(y0, y1 int) {
+		runRowsRangePixels(sw, rows, 393216, func(y0, y1 int) {
 			for ly := y0; ly < y1; ly++ {
 				src := strip[ly*srcStride : ly*srcStride+sw*4]
 				dy := yBase + ly

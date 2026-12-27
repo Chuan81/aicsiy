@@ -601,3 +601,183 @@ func TestFitProxyDecodeAndDemoteToFitProxy(t *testing.T) {
 		t.Fatal("expected second DemoteToFitProxy to be a no-op")
 	}
 }
+
+func TestDecodeForDisplayLargePNGFitProxyAndAlphaParity(t *testing.T) {
+	dir := t.TempDir()
+
+	writePNG := func(name string, img image.Image) string {
+		var buf bytes.Buffer
+		enc := png.Encoder{CompressionLevel: png.BestSpeed}
+		if err := enc.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// 1. Small PNG (<=4.5MP) must fall through to full decode in a single DecodeForDisplay call.
+	smallImg := image.NewRGBA(image.Rect(0, 0, 640, 480))
+	for y := 0; y < 480; y++ {
+		for x := 0; x < 640; x++ {
+			smallImg.SetRGBA(x, y, color.RGBA{R: 40, G: 120, B: 200, A: 255})
+		}
+	}
+	smallPath := writePNG("small.png", smallImg)
+	smallAsset, err := DecodeForDisplay(context.Background(), smallPath, 1600)
+	if err != nil {
+		t.Fatalf("DecodeForDisplay(small.png): %v", err)
+	}
+	defer smallAsset.Close()
+	if smallAsset.IsFitProxy() {
+		t.Fatal("small PNG must not be returned as FitProxy")
+	}
+	if smallAsset.Width != 640 || smallAsset.Height != 480 {
+		t.Fatalf("small PNG dims = %dx%d, want 640x480", smallAsset.Width, smallAsset.Height)
+	}
+
+	// 2. Large opaque PNG (>6 MiB raw strip to exercise multi-strip boundary carry in WIC).
+	const ow, oh = 4200, 2800 // 11.76MP (~35 MiB 24bpp raw -> ~6 WIC strips)
+	opaqueImg := image.NewRGBA(image.Rect(0, 0, ow, oh))
+	for y := 0; y < oh; y++ {
+		row := opaqueImg.Pix[y*opaqueImg.Stride : y*opaqueImg.Stride+ow*4]
+		g := uint8((y * 255) / (oh - 1))
+		for x := 0; x < ow; x++ {
+			o := x * 4
+			row[o+0] = uint8((x * 255) / (ow - 1))
+			row[o+1] = g
+			row[o+2] = 160
+			row[o+3] = 255
+		}
+	}
+	opaquePath := writePNG("large_opaque.png", opaqueImg)
+	opaqueAsset, err := DecodeForDisplay(context.Background(), opaquePath, 1600)
+	if err != nil {
+		t.Fatalf("DecodeForDisplay(large_opaque.png): %v", err)
+	}
+	defer opaqueAsset.Close()
+	if !opaqueAsset.IsFitProxy() {
+		t.Fatal("large 11.76MP PNG must decode via FitProxy")
+	}
+	if opaqueAsset.Width != ow || opaqueAsset.Height != oh {
+		t.Fatalf("large opaque PNG logical dims = %dx%d, want %dx%d", opaqueAsset.Width, opaqueAsset.Height, ow, oh)
+	}
+	bw, bh := opaqueAsset.Bitmap.Size()
+	if bw != 1600 || bh != 1067 {
+		t.Fatalf("large opaque PNG FitProxy bitmap dims = %dx%d, want 1600x1067", bw, bh)
+	}
+	if opaqueAsset.HasAlpha {
+		t.Fatal("opaque PNG FitProxy must report HasAlpha=false")
+	}
+	// Verify sub-mips stay deferred and on-demand DisplayBitmap(2.0) builds ONLY level 0 (not eager full pyramid).
+	if !opaqueAsset.HasDeferredSubMips() {
+		t.Fatal("large PNG FitProxy must defer sub-mips initially")
+	}
+	half := opaqueAsset.DisplayBitmap(2.0)
+	if half == nil {
+		t.Fatal("DisplayBitmap(2.0) returned nil")
+	}
+	if hw, hh := half.Size(); hw != 800 || hh != 534 {
+		t.Fatalf("DisplayBitmap(2.0) size = %dx%d, want 800x534", hw, hh)
+	}
+	opaqueAsset.mu.RLock()
+	builtLevels := len(opaqueAsset.levelBitmaps)
+	opaqueAsset.mu.RUnlock()
+	if builtLevels != 1 {
+		t.Fatalf("DisplayBitmap(2.0) built %d sub-mip levels, want only 1 (on-demand up to requested level)", builtLevels)
+	}
+
+	// 3. Large semi-transparent PNG (>4.5MP) must preserve premultiplied alpha invariant (R,G,B <= A)
+	// and detect HasAlpha=true cleanly across strip boundaries.
+	const aw, ah = 3200, 2400 // 7.68MP (~30 MiB 32bpp raw -> ~5 WIC strips)
+	alphaImg := image.NewNRGBA(image.Rect(0, 0, aw, ah))
+	for y := 0; y < ah; y++ {
+		row := alphaImg.Pix[y*alphaImg.Stride : y*alphaImg.Stride+aw*4]
+		a := uint8(0)
+		if y >= ah/3 && y < 2*ah/3 {
+			a = 128
+		} else if y >= 2*ah/3 {
+			a = 255
+		}
+		for x := 0; x < aw; x++ {
+			o := x * 4
+			row[o+0] = 220
+			row[o+1] = 100
+			row[o+2] = 60
+			row[o+3] = a
+		}
+	}
+	alphaPath := writePNG("large_alpha.png", alphaImg)
+	alphaAsset, err := DecodeForDisplay(context.Background(), alphaPath, 1600)
+	if err != nil {
+		t.Fatalf("DecodeForDisplay(large_alpha.png): %v", err)
+	}
+	defer alphaAsset.Close()
+	if !alphaAsset.IsFitProxy() || !alphaAsset.HasAlpha {
+		t.Fatalf("large alpha PNG expected IsFitProxy=true HasAlpha=true, got proxy=%v alpha=%v", alphaAsset.IsFitProxy(), alphaAsset.HasAlpha)
+	}
+	alphaAsset.mu.RLock()
+	base := alphaAsset.base
+	alphaAsset.mu.RUnlock()
+	if base != nil {
+		for y := 0; y < base.Rect.Dy(); y += 7 {
+			row := base.Pix[y*base.Stride : y*base.Stride+base.Rect.Dx()*4]
+			for x := 0; x < base.Rect.Dx(); x += 7 {
+				o := x * 4
+				r, g, b, a := row[o+0], row[o+1], row[o+2], row[o+3]
+				if r > a || g > a || b > a {
+					t.Fatalf("premultiplied alpha violation at (%d,%d): rgba=(%d,%d,%d,%d)", x, y, r, g, b, a)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkDecodeForDisplayLargePNG(b *testing.B) {
+	dir := b.TempDir()
+	const w, h = 6000, 4000 // 24MP
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		row := img.Pix[y*img.Stride : y*img.Stride+w*4]
+		g := uint8((y * 255) / (h - 1))
+		for x := 0; x < w; x++ {
+			o := x * 4
+			row[o+0] = uint8((x * 255) / (w - 1))
+			row[o+1] = g
+			row[o+2] = uint8(((x ^ y) >> 3) & 255)
+			row[o+3] = 255
+		}
+	}
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&buf, img); err != nil {
+		b.Fatal(err)
+	}
+	p := filepath.Join(dir, "bench_24mp.png")
+	if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+		b.Fatal(err)
+	}
+
+	b.Run("FitProxyDisplay", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			a, err := DecodeForDisplay(context.Background(), p, 2048)
+			if err != nil {
+				b.Fatal(err)
+			}
+			a.Close()
+		}
+	})
+	b.Run("FullDecode", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			a, err := Decode(context.Background(), p)
+			if err != nil {
+				b.Fatal(err)
+			}
+			a.Close()
+		}
+	})
+}

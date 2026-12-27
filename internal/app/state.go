@@ -378,6 +378,7 @@ func NewState(host WindowHost) *State {
 		return decoder.DecodeRAWFitProxy(ctx, path)
 	}
 	s.Cache.NeighborFitDecode = decoder.DecodeFitProxy
+	s.Cache.FitOrFullDecode = decoder.DecodeForDisplay
 	s.Cache.FitProxyMaxSide = s.FitProxyMaxSide
 	s.Cache.FullNeighborMode = s.fullNeighbor.Load
 	s.Cache.PrimaryFitOnDemand = true
