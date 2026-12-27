@@ -302,7 +302,7 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 			})
 			settingsDivider(c)
 			settingsToggleRow(c, "set-pin", tr.SetPinTitle, st.Pinned, func() {
-				st.TogglePin()
+				a.togglePin(c)
 			})
 		})
 	})

@@ -89,6 +89,8 @@ type Strings struct {
 	RotateCCW       string
 	RotateCCWTip    string
 	Pin             string
+	PinTip          string
+	UnpinTip        string
 	Edit            string
 	ModeGallery     string
 	ModeInspect     string
@@ -1141,6 +1143,8 @@ var zhStrings = Strings{
 	RotateCCW:       "逆时针旋转",
 	RotateCCWTip:    "逆时针旋转 (Shift+R)",
 	Pin:             "置顶",
+	PinTip:          "窗口置顶 (P)",
+	UnpinTip:        "取消置顶 (P)",
 	Edit:            "快编",
 	ModeGallery:     "图库",
 	ModeInspect:     "看图",
@@ -2178,6 +2182,8 @@ var enStrings = Strings{
 	RotateCCW:       "Rotate CCW",
 	RotateCCWTip:    "Rotate Left (Shift+R)",
 	Pin:             "Pin",
+	PinTip:          "Pin Always On Top (P)",
+	UnpinTip:        "Unpin Window (P)",
 	Edit:            "Edit",
 	ModeGallery:     "Gallery",
 	ModeInspect:     "View",

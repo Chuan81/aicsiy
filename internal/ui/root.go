@@ -2723,7 +2723,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	// Toggle window AlwaysOnTop pin (in Inspect mode)
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutPin, false) {
-		st.TogglePin()
+		a.togglePin(c)
 		return
 	}
 

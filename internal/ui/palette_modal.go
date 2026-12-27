@@ -285,8 +285,8 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-pin", title: tr.CmdTogglePin, shortcut: a.scLabel(app.ShortcutPin),
 			keywords: "pin always on top float 置顶 悬浮",
-			run: func(_ *myui.Context) {
-				st.TogglePin()
+			run: func(c *myui.Context) {
+				a.togglePin(c)
 			},
 		},
 		{

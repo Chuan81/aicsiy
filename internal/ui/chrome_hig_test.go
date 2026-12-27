@@ -254,6 +254,14 @@ func TestTopBarCapsuleHarmonizationAndAlignment(t *testing.T) {
 		t.Fatal("missing welcome settings button")
 	}
 	assertCenterline("welcome settings btn", settingsW)
+	pinW, ok := tt.Find(uiApp.topPinTip(tr))
+	if !ok {
+		t.Fatal("missing welcome pin button")
+	}
+	assertCenterline("welcome pin btn", pinW)
+	if pinW.X < settingsW.X+settingsW.W-0.5 {
+		t.Fatalf("expected welcome pin right of settings: settings=%+v pin=%+v", settingsW, pinW)
+	}
 
 	// 2. Inspect mode (sidebar closed + open): 3 unified capsules (no standalone top-home-btn; toggle-info inside action-pill)
 	if err := st.OpenPath(imgPath); err != nil {
@@ -273,15 +281,17 @@ func TestTopBarCapsuleHarmonizationAndAlignment(t *testing.T) {
 		editBtn, ok2 := tt.Find(tr.Edit)
 		infoBtn, ok3 := tt.Find(uiApp.tipSC(tr.InspectorTip, app.ShortcutInspector))
 		settingsBtn, ok4 := tt.Find(uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
+		pinBtn, okPin := tt.Find(uiApp.topPinTip(tr))
 		winMin, ok5 := tt.Find(tr.WinMinimize)
-		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
-			t.Fatalf("sidebar=%v missing top bar items: title=%v edit=%v info=%v settings=%v min=%v",
-				sidebarOpen, ok1, ok2, ok3, ok4, ok5)
+		if !ok1 || !ok2 || !ok3 || !ok4 || !okPin || !ok5 {
+			t.Fatalf("sidebar=%v missing top bar items: title=%v edit=%v info=%v settings=%v pin=%v min=%v",
+				sidebarOpen, ok1, ok2, ok3, ok4, okPin, ok5)
 		}
 		assertCenterline("title-pill", titlePill)
 		assertCenterline("btn-edit", editBtn)
 		assertCenterline("toggle-info", infoBtn)
 		assertCenterline("btn-settings", settingsBtn)
+		assertCenterline("btn-pin", pinBtn)
 		assertCenterline("win-btn-min", winMin)
 		if math.Abs(float64(titlePill.X-topBarEdgeInset)) > 0.5 {
 			t.Fatalf("single-image title-pill left margin expected %.1f, got %.2f", topBarEdgeInset, titlePill.X)
@@ -289,9 +299,9 @@ func TestTopBarCapsuleHarmonizationAndAlignment(t *testing.T) {
 		if math.Abs(float64(titlePill.H-topBarBtnSize)) > 1.0 {
 			t.Fatalf("inspect title-trigger height mismatch: %+v want=%.1f", titlePill, topBarBtnSize)
 		}
-		if infoBtn.X < editBtn.X+editBtn.W-0.5 || settingsBtn.X < infoBtn.X+infoBtn.W-0.5 {
-			t.Fatalf("expected unified top bar order [Edit | Info | Settings], got edit=%+v info=%+v settings=%+v",
-				editBtn, infoBtn, settingsBtn)
+		if infoBtn.X < editBtn.X+editBtn.W-0.5 || settingsBtn.X < infoBtn.X+infoBtn.W-0.5 || pinBtn.X < settingsBtn.X+settingsBtn.W-0.5 || winMin.X < pinBtn.X+pinBtn.W-0.5 {
+			t.Fatalf("expected unified top bar order [Edit | Info | Settings | Pin | Min], got edit=%+v info=%+v settings=%+v pin=%+v min=%+v",
+				editBtn, infoBtn, settingsBtn, pinBtn, winMin)
 		}
 	}
 

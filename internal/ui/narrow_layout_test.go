@@ -98,7 +98,7 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 						st.SetThemeMode(mode)
 						settle()
 						brand := find("aicsiy")
-						utility := group(6, 36, uiApp.tipSC(tr.NewWindowTip, app.ShortcutNewWindow), uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
+						utility := group(6, 36, uiApp.tipSC(tr.NewWindowTip, app.ShortcutNewWindow), uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings), uiApp.topPinTip(tr))
 						welcome := group(0, 20, emptyStateHint(locale.lang))
 						assertNarrowDistinct(t, win, brand, utility, windowControls(), welcome)
 						if math.Abs(float64(welcome.X+welcome.W/2-win.W/2)) > 0.5 {
@@ -132,10 +132,11 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 					editBtn := find(tr.Edit)
 					infoBtn := find(uiApp.tipSC(tr.InspectorTip, app.ShortcutInspector))
 					setBtn := find(uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
+					pinBtn := find(uiApp.topPinTip(tr))
 					if infoBtn.X < editBtn.X+editBtn.W-0.5 {
 						t.Fatalf("expected toggle-info after mode switcher in unified top bar: edit=%+v info=%+v", editBtn, infoBtn)
 					}
-					assertNarrowDistinct(t, win, title, gal, editBtn, find(tr.PixelInspectorTitle), infoBtn, setBtn, windowControls())
+					assertNarrowDistinct(t, win, title, gal, editBtn, find(tr.PixelInspectorTitle), infoBtn, setBtn, pinBtn, windowControls())
 					prevNav := find(uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage))
 					filmBtn := find(uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip))
 					// When zoomed (roaming), filmstrip auto-collapses smoothly to return the full stage to the photo,
@@ -174,8 +175,9 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 					pct := st.Viewport.Percent(stage.W, stage.H, 600, 820, st.ActiveInsets())
 					zoomBtn := find(fmt.Sprintf("%d%%", pct))
 					setBtn := find(uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
+					pinBtn := find(uiApp.topPinTip(tr))
 					title := find(st.Playlist.Current())
-					assertNarrowDistinct(t, win, title, find(tr.ModeInspect), zoomBtn, setBtn, windowControls())
+					assertNarrowDistinct(t, win, title, find(tr.ModeInspect), zoomBtn, setBtn, pinBtn, windowControls())
 					return find(tr.Undo)
 				}
 				undo := checkEditTop()

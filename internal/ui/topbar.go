@@ -53,7 +53,7 @@ func (a *AppUI) buildUnifiedTopBar(c *myui.Context, winW, stageW, imgW, imgH flo
 	}
 	barHovered := bar.Hovered()
 
-	inlineTabs := editing && winW < 820
+	inlineTabs := (editing && winW < 900) || (st.GalleryOpen && winW < 780) || (!editing && !st.GalleryOpen && winW < 700)
 
 	bar.Children(func() {
 		// Base full-width flex row for left/right controls & drag strip
@@ -95,6 +95,9 @@ func (a *AppUI) buildTopBarSettingsContents(c *myui.Context, tr *i18n.Strings) {
 	myui.Box(c).Width(4).Shrink(0)
 	myui.Text(c, tr.SettingsTitle).FontSize(13).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 	myui.Box(c.Key("top-drag-spacer-settings")).Grow(1).FillHeight().DragWindow()
+	if a.topPinBtn(c, "btn-pin", topBarBtnSize, tr).Clicked() {
+		a.togglePin(c)
+	}
 }
 
 func (a *AppUI) buildTopBarWelcomeContents(c *myui.Context, tr *i18n.Strings) {
@@ -122,12 +125,17 @@ func (a *AppUI) buildTopBarWelcomeContents(c *myui.Context, tr *i18n.Strings) {
 
 	myui.Box(c.Key("top-drag-spacer-welcome")).Grow(1).FillHeight().DragWindow()
 
-	if topIconBtn(c, "btn-newwin-welcome", IconNewWindow, topBarBtnSize, false, a.tipSC(tr.NewWindowTip, app.ShortcutNewWindow)).Clicked() {
-		a.openNewWindow(c)
-	}
-	if a.topSettingsBtn(c, "btn-settings-welcome", topBarBtnSize, tr).Clicked() {
-		a.setSettingsOpen(!st.SettingsOpen)
-	}
+	myui.Row(c.Key("top-zone-right-welcome")).FillHeight().Gap(3).AlignItems(myui.Center).Shrink(0).Children(func() {
+		if topIconBtn(c, "btn-newwin-welcome", IconNewWindow, topBarBtnSize, false, a.tipSC(tr.NewWindowTip, app.ShortcutNewWindow)).Clicked() {
+			a.openNewWindow(c)
+		}
+		if a.topSettingsBtn(c, "btn-settings-welcome", topBarBtnSize, tr).Clicked() {
+			a.setSettingsOpen(!st.SettingsOpen)
+		}
+		if a.topPinBtn(c, "btn-pin", topBarBtnSize, tr).Clicked() {
+			a.togglePin(c)
+		}
+	})
 }
 
 // buildTopBarStudioRow lays out the left and right edges of the 44px top bar around the
@@ -171,6 +179,9 @@ func (a *AppUI) buildTopBarStudioRow(c *myui.Context, winW, stageW, imgW, imgH f
 			if a.topSettingsBtn(c, "btn-gallery-settings", topBarBtnSize, tr).Clicked() {
 				a.setSettingsOpen(!st.SettingsOpen)
 			}
+			if a.topPinBtn(c, "btn-pin", topBarBtnSize, tr).Clicked() {
+				a.togglePin(c)
+			}
 		case editing:
 			a.buildTopBarEditRightTools(c, winW, stageW, imgW, imgH, insets, tr)
 		default:
@@ -189,6 +200,9 @@ func (a *AppUI) buildTopBarStudioRow(c *myui.Context, winW, stageW, imgW, imgH f
 			}
 			if a.topSettingsBtn(c, "btn-settings", topBarBtnSize, tr).Clicked() {
 				a.setSettingsOpen(!st.SettingsOpen)
+			}
+			if a.topPinBtn(c, "btn-pin", topBarBtnSize, tr).Clicked() {
+				a.togglePin(c)
 			}
 		}
 	})
@@ -332,7 +346,7 @@ func (a *AppUI) buildWorkspaceModeTabs(c *myui.Context, winW float32, inline boo
 	inInspect := !inGallery && !editing
 
 	// Collapse to clean icon-only tabs on compact widths where Edit/Gallery/Inspect tools approach winW/2
-	compact := inline || winW < 820 || (editing && winW < 960) || (inGallery && winW < 920)
+	compact := inline || winW < 860 || (editing && winW < 1040) || (inGallery && winW < 960)
 
 	renderTabs := func() {
 		tabsRow := myui.Row(c.Key("workspace-mode-switcher")).
@@ -451,7 +465,7 @@ func (a *AppUI) buildTopBarEditRightTools(c *myui.Context, winW, stageW, imgW, i
 	}
 
 	// Inline active stage tool indicator (Ruler / WB Eyedropper) when plenty of room exists
-	if st.Mode == app.ModeQuickEdit && !a.CompareHoldActive && winW >= 1140 {
+	if st.Mode == app.ModeQuickEdit && !a.CompareHoldActive && winW >= 1200 {
 		if st.CropActive && a.cropUI.rulerActive && !a.cropUI.rulerDragging {
 			a.buildInlineTopToolHint(c, "ruler-stage-hint-pill", IconRuler, tr.RulerStageHint, func() {
 				a.cropUI.rulerActive = false
@@ -513,14 +527,17 @@ func (a *AppUI) buildTopBarEditRightTools(c *myui.Context, winW, stageW, imgW, i
 	if a.topSettingsBtn(c, "btn-"+anchorID+"-settings", iconSize, tr).Clicked() {
 		a.setSettingsOpen(!st.SettingsOpen)
 	}
+	if a.topPinBtn(c, "btn-pin", iconSize, tr).Clicked() {
+		a.togglePin(c)
+	}
 }
 
 // buildFloatingStageToolHint renders the Straighten Ruler / WB Eyedropper hint gently floating
-// at top-center of the stage on narrow / HiDPI windows (winW < 1140) where the top bar omits it.
+// at top-center of the stage on narrow / HiDPI windows (winW < 1200) where the top bar omits it.
 func (a *AppUI) buildFloatingStageToolHint(c *myui.Context) {
 	st := a.State
 	winW, _ := c.Size()
-	if winW >= 1140 || st.PureCanvas || st.Mode != app.ModeQuickEdit || a.CompareHoldActive {
+	if winW >= 1200 || st.PureCanvas || st.Mode != app.ModeQuickEdit || a.CompareHoldActive {
 		return
 	}
 	tr := a.tr()
@@ -621,6 +638,59 @@ func topTextActionBtn(c *myui.Context, key string, ico *myui.SVG, label string, 
 			myui.Icon(c, ico).Size(13, 13).TextColor(ColorTextPrimary).Shrink(0)
 		}
 		myui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+	})
+	return btn
+}
+
+func (a *AppUI) togglePin(c *myui.Context) {
+	st := a.State
+	st.TogglePin()
+	tr := a.tr()
+	if st.Pinned {
+		a.notify(c, tr.ToastPinned)
+	} else {
+		a.notify(c, tr.ToastUnpinned)
+	}
+	a.wakeChrome()
+}
+
+func (a *AppUI) topPinTip(tr *i18n.Strings) string {
+	base := tr.PinTip
+	if a.State.Pinned {
+		base = tr.UnpinTip
+	}
+	return a.tipSC(base, app.ShortcutPin)
+}
+
+func (a *AppUI) topPinBtn(c *myui.Context, key string, size float32, tr *i18n.Strings) myui.Element {
+	pinned := a.State.Pinned
+	tip := a.topPinTip(tr)
+	ico := IconPin
+	if pinned {
+		ico = IconPinFilled
+	}
+	btn := myui.Box(c.Key(key)).
+		Size(size, size).Center().
+		Radius(topBarBtnRadius).
+		Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
+		Cursor(myui.CursorPointer).
+		Tooltip(tip).
+		Label(tip)
+	hovered := btn.Hovered()
+	fg := topBarControlFg
+	if pinned {
+		if hovered {
+			btn.Background(ColorAccentCyan.Alpha(0.20)).Border(1, ColorAccentBorder)
+		} else {
+			btn.Background(ColorAccentSoft).Border(1, ColorAccentCyan.Alpha(0.45))
+		}
+		fg = ColorAccentBright
+	} else if hovered {
+		btn.Background(ColorChromeHoverBg)
+		fg = ColorTextPrimary
+	}
+	btn.Children(func() {
+		myui.Icon(c, ico).Size(14, 14).TextColor(fg)
 	})
 	return btn
 }

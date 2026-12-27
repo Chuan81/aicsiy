@@ -321,12 +321,11 @@ func TestQuietSingleSlotHUDNotifications(t *testing.T) {
 		t.Fatal("expected error toast dismissed after clicking close")
 	}
 
-	// 3. Visually self-evident toggles emit zero toasts.
+	// 3. Visually self-evident canvas toggles emit zero toasts.
 	tt.Key(myui.Shift, myui.KeyI) // Pixel Inspector ON
 	tt.Key(myui.Shift, myui.KeyI) // Pixel Inspector OFF
 	tt.Key(0, myui.KeyC)          // Dual Compare ON
 	tt.Key(0, myui.KeyC)          // Dual Compare OFF
-	tt.Key(0, myui.KeyP)          // Pin toggle
 	tt.Key(0, myui.KeyZ)          // Pixel Zoom toggle
 	tt.Key(0, myui.KeyB)          // Cycle Backdrop
 	tt.Key(0, myui.Key2)          // Fit Width

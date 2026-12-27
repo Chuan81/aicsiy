@@ -30,6 +30,8 @@ type fakeHost struct {
 	maxToggle        int
 	maximized        bool
 	closed           int
+	alwaysOnTop      bool
+	alwaysOnTopCalls int
 	title            string
 	pastePNG         []byte
 	pasteFiles       []string
@@ -55,7 +57,12 @@ func (f *fakeHost) Minimize()                              { f.minimized++ }
 func (f *fakeHost) ToggleMaximize()                        { f.maxToggle++; f.maximized = !f.maximized }
 func (f *fakeHost) IsMaximized() bool                      { return f.maximized }
 func (f *fakeHost) Close()                                 { f.closed++ }
-func (f *fakeHost) SetAlwaysOnTop(bool)                   {}
+func (f *fakeHost) SetAlwaysOnTop(v bool) {
+	f.mu.Lock()
+	f.alwaysOnTop = v
+	f.alwaysOnTopCalls++
+	f.mu.Unlock()
+}
 func (f *fakeHost) SetTitle(title string)                  { f.title = title }
 func (f *fakeHost) Update(fn func())                       { fn() }
 func (f *fakeHost) OpenFileDialog(onPicked func([]string)) {
@@ -1344,9 +1351,11 @@ func TestTenUXEnhancementsSidebarTextColorLayersAndMosaic(t *testing.T) {
 	}
 
 	// 6. Layer reorder ([↑]/[↓]), Right-Click Context Menu, and Crash-Free Deletion!
-	// Verify top 4-button action bar is GONE (moved into right-click menu)
-	if tt.HasText("置顶") {
-		t.Fatalf("expected old top ann-sel-actions bar (置顶) to be removed when context menu is closed")
+	// Verify top 4-button action bar is GONE (moved into right-click menu; topbar window pin uses "窗口置顶 (P)")
+	for _, txt := range tt.Texts() {
+		if txt == "置顶" || txt == "置底" {
+			t.Fatalf("expected old top ann-sel-actions bar (置顶/置底) to be removed when context menu is closed, found %q", txt)
+		}
 	}
 
 	// Currently items are: [0]=Text("Hello纯字"), [1]=Ellipse+Blur, [2]=Brush+Crystal

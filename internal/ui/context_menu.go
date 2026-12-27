@@ -63,7 +63,7 @@ func (a *AppUI) buildStageContextMenu(
 
 			a.buildBackdropSubmenu(c, menu, tr.MenuBackdrop)
 			if ctxMenuCheckItem(c, menu.CheckItem(st.Pinned), tr.MenuPin, a.scLabel(app.ShortcutPin), st.Pinned).Clicked() {
-				st.TogglePin()
+				a.togglePin(c)
 			}
 
 			ctxMenuSep(c)
@@ -414,7 +414,7 @@ func (a *AppUI) buildViewDarkroomSubmenu(
 			}
 		}
 		if ctxMenuCheckItem(c, menu.CheckItem(st.Pinned), tr.MenuPin, a.scLabel(app.ShortcutPin), st.Pinned).Clicked() {
-			st.TogglePin()
+			a.togglePin(c)
 		}
 
 		ctxMenuSep(c)
