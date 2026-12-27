@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -220,7 +221,10 @@ func TestTopBarPinButtonHitTestActiveStateAndToasts(t *testing.T) {
 			st.Settings.SetShortcut(app.ShortcutPin, app.KeyChord{Mods: myui.Alt, Key: myui.KeyP})
 			tt.Frame()
 			customTip := uiApp.topPinTip(tr)
-			wantCustom := formatPlatformShortcutText("Alt+P")
+			wantCustom := "Alt+P"
+			if runtime.GOOS == "darwin" {
+				wantCustom = "⌥P"
+			}
 			if !strings.Contains(customTip, wantCustom) {
 				t.Fatalf("expected custom shortcut %q in pin tooltip, got %q", wantCustom, customTip)
 			}
