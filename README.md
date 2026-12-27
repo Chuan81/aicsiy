@@ -79,7 +79,7 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 | **Windows x64 Portable ZIP** | `aicsiy-v*-windows-amd64-portable.zip` | Zero-install alternative. Extract and run with `portable.txt` and `aicsiy-raw.dll` beside `aicsiy.exe`; settings, presets, logs, and update caches stay local with zero `%APPDATA%` / `%LOCALAPPDATA%` writes. |
 | **Windows ARM64 Portable ZIP** | `aicsiy-v*-windows-arm64-portable.zip` | Zero-install alternative for Windows on ARM with `portable.txt`, optional ARM64 native libraries, and license notices. |
 | **macOS Packages** | `aicsiy-v*-darwin-{arm64,amd64}.dmg` / `aicsiy-darwin-{arm64,amd64}.tar.gz` | `.app` bundle for macOS 13+ (ad-hoc signed, unnotarized — allow on first launch via Privacy & Security or `xattr -dr com.apple.quarantine`), with `⌘ Command` shortcuts, Apple Vision OCR, multi-display ICC/wallpaper, and CUPS printing. |
-| **Linux Packages** | `aicsiy-v*-linux-{amd64,arm64}.AppImage` / `aicsiy-linux-{amd64,arm64}.tar.gz` | Pure-Go desktop builds with `.desktop` integration, multi-display ICC, optional `tesseract` OCR, CUPS printing, and `xrandr` wallpaper support. |
+| **Linux Packages** | `Aicsiy-v*-{x86_64,aarch64}.AppImage` / `aicsiy-linux-{amd64,arm64}.tar.gz` | Pure-Go desktop builds with `.desktop` integration, multi-display ICC, optional `tesseract` OCR, CUPS printing, and `xrandr` wallpaper support. |
 | **SHA-256 Checksums** | `SHA256SUMS.txt` | Verification hashes for all release packages (verify SHA-256 if unsigned Windows builds trigger SmartScreen). |
 
 ## Documentation
@@ -89,7 +89,7 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 | **[User Guide & Reference](docs/GUIDE.md)** | Installer & portable setup, all features, archive browsing, 37 viewing & 11 export formats, HDR/ICC color management, and 72 shortcuts & gestures |
 | **[Architecture & Development](docs/DEVELOPMENT.md)** | Tech stack, rendering pipeline, 6 precompiled shaders, RAW interface, security hardening, build/tests, and release packaging |
 | **[Performance & Visual Verification](docs/PERFORMANCE.md)** | Live memory, RAW decoding, thumbnail, grading, color accuracy, and binary size benchmarks |
-| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.3.1](changelog/1.3.1/en-US.md)** · [简体中文](changelog/1.3.1/zh-CN.md) · [Unreleased](changelog/unreleased/en-US.md) |
+| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.3.2](changelog/1.3.2/en-US.md)** · [简体中文](changelog/1.3.2/zh-CN.md) · [Unreleased](changelog/unreleased/en-US.md) |
 | **[Test Sample Corpus](testdata/samples/README.md)** | 28 high-resolution CC0 / Public Domain / BSD-3-Clause format samples with source attribution |
 
 ## Build from Source

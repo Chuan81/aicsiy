@@ -79,7 +79,7 @@
 | **Windows x64 便携版 ZIP** | `aicsiy-v*-windows-amd64-portable.zip` | 免安装备选。解压即用，内置 `portable.txt` 与 `aicsiy-raw.dll`，设置、预设、日志与更新缓存均保存在程序目录，不写入 `%APPDATA%` / `%LOCALAPPDATA%`。 |
 | **Windows ARM64 便携版 ZIP** | `aicsiy-v*-windows-arm64-portable.zip` | 面向 Windows on ARM 的免安装备选，包含 `portable.txt`、可选 ARM64 扩展库与许可声明。 |
 | **macOS 安装包 / 归档** | `aicsiy-v*-darwin-{arm64,amd64}.dmg` / `aicsiy-darwin-{arm64,amd64}.tar.gz` | 面向 macOS 13+ 的 `.app` 应用包（临时签名、未公证，首次运行请在「隐私与安全性」放行或执行 `xattr -dr com.apple.quarantine`），支持 `⌘ Command` 快捷键、Apple Vision OCR、多屏 ICC/壁纸与 CUPS 打印。 |
-| **Linux 安装包 / 归档** | `aicsiy-v*-linux-{amd64,arm64}.AppImage` / `aicsiy-linux-{amd64,arm64}.tar.gz` | 纯 Go 桌面构建，含 `.desktop` 桌面集成、多屏 ICC、可选 `tesseract` OCR、CUPS 打印与 `xrandr` 壁纸支持。 |
+| **Linux 安装包 / 归档** | `Aicsiy-v*-{x86_64,aarch64}.AppImage` / `aicsiy-linux-{amd64,arm64}.tar.gz` | 纯 Go 桌面构建，含 `.desktop` 桌面集成、多屏 ICC、可选 `tesseract` OCR、CUPS 打印与 `xrandr` 壁纸支持。 |
 | **SHA-256 校验文件** | `SHA256SUMS.txt` | 各发布包的完整性校验摘要（未签名 Windows 构建如遇 SmartScreen 提示，请先核对 SHA-256）。 |
 
 ## 文档导航
@@ -89,7 +89,7 @@
 | **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 安装与便携模式、全部工作功能、压缩包浏览、37 种查看与 11 种导出格式、HDR 与色彩管理、72 项快捷键与手势 |
 | **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 技术栈、解码与渲染管线、6 套预编译着色器、RAW 接口、安全加固、构建测试与打包发布 |
 | **[性能与画质复测](docs/PERFORMANCE.zh-CN.md)** | 实机内存、RAW 解码、缩略图、调色导出、色差准确度与各平台体积基准 |
-| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.3.1](changelog/1.3.1/zh-CN.md)** · [English](changelog/1.3.1/en-US.md) · [未发布草稿](changelog/unreleased/zh-CN.md) |
+| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.3.2](changelog/1.3.2/zh-CN.md)** · [English](changelog/1.3.2/en-US.md) · [未发布草稿](changelog/unreleased/zh-CN.md) |
 | **[测试样张库](testdata/samples/README.zh-CN.md)** | 28 种高分辨率 CC0 / 公共领域 / BSD-3-Clause 格式样张与来源说明 |
 
 ## 从源码构建
