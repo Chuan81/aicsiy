@@ -188,7 +188,7 @@ func TestLinuxDesktopEntryRoundTrip(t *testing.T) {
 		`/home/alice/My Apps/aicsiy 100% "pro" $1`,
 	} {
 		entry := formatLinuxDesktopEntry(exe)
-		if !strings.Contains(entry, "StartupWMClass=aicsiy\n") || !strings.Contains(entry, "image/jxl;") {
+		if !strings.Contains(entry, "Name=Aicsiy\n") || !strings.Contains(entry, "StartupWMClass=aicsiy\n") || !strings.Contains(entry, "image/jxl;") {
 			t.Fatalf("desktop entry missing expected fields:\n%s", entry)
 		}
 		parsed := parseDesktopExecPath(entry)

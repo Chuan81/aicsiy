@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"aicsiy/internal/editor"
+	"aicsiy/internal/i18n"
 )
 
 func buildTestDisplayP3ICC() []byte {
@@ -343,6 +344,41 @@ func TestSupportsDesktopShellAndAppImageRelaunch(t *testing.T) {
 	}
 	if got := resolveRelaunchExecutable("darwin", "/Applications/aicsiy.app/Contents/MacOS/aicsiy", fakeAppImage); got != "/Applications/aicsiy.app/Contents/MacOS/aicsiy" {
 		t.Fatalf("non-linux must ignore APPIMAGE, got %q", got)
+	}
+}
+
+func TestResolveOSPreferredLanguages(t *testing.T) {
+	envOf := func(m map[string]string) func(string) string {
+		return func(k string) string { return m[k] }
+	}
+	cases := []struct {
+		name   string
+		goos   string
+		native []string
+		env    map[string]string
+		want   i18n.Lang
+		isNil  bool
+	}{
+		{name: "linux empty defaults to en", goos: "linux", want: i18n.LangEN},
+		{name: "linux LANG C.UTF-8", goos: "linux", env: map[string]string{"LANG": "C.UTF-8"}, want: i18n.LangEN},
+		{name: "linux LANG en_US.UTF-8", goos: "linux", env: map[string]string{"LANG": "en_US.UTF-8"}, want: i18n.LangEN},
+		{name: "linux LANG zh_CN.UTF-8", goos: "linux", env: map[string]string{"LANG": "zh_CN.UTF-8"}, want: i18n.LangZH},
+		{name: "linux LC_ALL C overrides LANGUAGE zh", goos: "linux", env: map[string]string{"LC_ALL": "C", "LANGUAGE": "zh_CN"}, want: i18n.LangEN},
+		{name: "linux LANGUAGE zh_CN overrides LANG en", goos: "linux", env: map[string]string{"LANGUAGE": "zh_CN:en_US", "LANG": "en_US.UTF-8"}, want: i18n.LangZH},
+		{name: "linux native C.UTF-8", goos: "linux", native: []string{"C.UTF-8"}, want: i18n.LangEN},
+		{name: "linux native zh-Hans", goos: "linux", native: []string{"zh-Hans"}, want: i18n.LangZH},
+		{name: "windows empty stays nil -> zh", goos: "windows", want: i18n.LangZH, isNil: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tags := resolveOSPreferredLanguages(tc.goos, tc.native, envOf(tc.env))
+			if tc.isNil && tags != nil {
+				t.Fatalf("got tags %v, want nil", tags)
+			}
+			if got := i18n.DetectFromTags(tags); got != tc.want {
+				t.Fatalf("DetectFromTags(%v) = %v, want %v", tags, got, tc.want)
+			}
+		})
 	}
 }
 

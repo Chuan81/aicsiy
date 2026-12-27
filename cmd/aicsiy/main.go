@@ -551,6 +551,85 @@ func (h *mygoHost) SupportsPrint() bool       { return supportsDesktopShell(runt
 func (h *mygoHost) SupportsWallpaper() bool   { return supportsDesktopShell(runtime.GOOS) }
 func (h *mygoHost) SupportsDefaultApps() bool { return supportsDesktopShell(runtime.GOOS) }
 
+func normalizePOSIXLocaleTag(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if i := strings.IndexByte(s, '@'); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.IndexByte(s, '.'); i >= 0 {
+		s = s[:i]
+	}
+	s = strings.TrimSpace(strings.ReplaceAll(s, "_", "-"))
+	low := strings.ToLower(s)
+	if low == "" {
+		return ""
+	}
+	if low == "c" || low == "posix" {
+		return "en"
+	}
+	return s
+}
+
+func isPOSIXCLocale(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	return low == "c" || low == "posix" || strings.HasPrefix(low, "c.") || strings.HasPrefix(low, "c@") ||
+		strings.HasPrefix(low, "posix.") || strings.HasPrefix(low, "posix@")
+}
+
+func resolveOSPreferredLanguages(goos string, native []string, getenv func(string) string) []string {
+	if goos != "linux" {
+		var out []string
+		for _, t := range native {
+			if s := strings.TrimSpace(t); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	var out []string
+	for _, t := range native {
+		if norm := normalizePOSIXLocaleTag(t); norm != "" {
+			out = append(out, norm)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	if getenv != nil {
+		primary := ""
+		for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+			if v := strings.TrimSpace(getenv(key)); v != "" {
+				primary = v
+				break
+			}
+		}
+		if isPOSIXCLocale(primary) {
+			return []string{"en"}
+		}
+		if langs := strings.TrimSpace(getenv("LANGUAGE")); langs != "" {
+			for _, part := range strings.Split(langs, ":") {
+				if norm := normalizePOSIXLocaleTag(part); norm != "" {
+					out = append(out, norm)
+				}
+			}
+		}
+		if norm := normalizePOSIXLocaleTag(primary); norm != "" {
+			out = append(out, norm)
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return []string{"en"}
+}
+
 func resolveRelaunchExecutable(goos, exePath, appImageEnv string) string {
 	if goos == "linux" {
 		if ai := strings.TrimSpace(appImageEnv); ai != "" {
@@ -1494,7 +1573,7 @@ func main() {
 	})
 
 	mygo.App.WhenReady(func() {
-		state.OSLangTags = mygo.App.PreferredLanguages()
+		state.OSLangTags = resolveOSPreferredLanguages(runtime.GOOS, mygo.App.PreferredLanguages(), os.Getenv)
 		mygo.Theme.SetSource(mygo.ThemeSystem)
 		if runtime.GOOS == "windows" {
 			state.SystemDark = platform.IsSystemDark()

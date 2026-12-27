@@ -450,7 +450,7 @@ func formatLinuxDesktopEntry(exePath string) string {
 	b.WriteString("[Desktop Entry]\n")
 	b.WriteString("Type=Application\n")
 	b.WriteString("Version=1.0\n")
-	b.WriteString("Name=aicsiy\n")
+	b.WriteString("Name=Aicsiy\n")
 	b.WriteString("GenericName=Image Viewer\n")
 	b.WriteString("Comment=All I Can See Is You — Native GPU Image Viewer & Quick-Edit Studio\n")
 	b.WriteString("Exec=" + execLine + "\n")

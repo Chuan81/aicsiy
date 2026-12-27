@@ -949,7 +949,7 @@ func emptyStateHint(lang i18n.Lang) string {
 	if lang == i18n.LangZH {
 		return "拖入图片，或按 " + formatPlatformShortcutText("Ctrl+O") + " 打开"
 	}
-	return "Drop an image, or press " + formatPlatformShortcutText("Ctrl+O") + " to open"
+	return "Drop a photo here, or press " + formatPlatformShortcutText("Ctrl+O") + " to open"
 }
 
 func (a *AppUI) buildEmptyState(c *myui.Context) {

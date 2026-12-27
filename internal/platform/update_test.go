@@ -760,6 +760,18 @@ func TestUpdaterRangeResumePortableZipSwapAndHealthRollback(t *testing.T) {
 	if n, _, _, _ := selectReleaseAssetForMode(zipAssets, "linux", "arm64", false); n != "aicsiy-linux-arm64.tar.gz" {
 		t.Fatalf("expected linux arm64 tar.gz, got %q", n)
 	}
+	noLinuxAppImages := []githubReleaseAsset{
+		{Name: "Aicsiy-v1.3.2-x86_64.AppImage", Size: 18_000_000, BrowserDownloadURL: "https://example.com/Aicsiy-v1.3.2-x86_64.AppImage"},
+		{Name: "Aicsiy-v1.3.2-aarch64.AppImage", Size: 17_800_000, BrowserDownloadURL: "https://example.com/Aicsiy-v1.3.2-aarch64.AppImage"},
+		{Name: "aicsiy-linux-amd64.tar.gz", Size: 15_000_000, BrowserDownloadURL: "https://example.com/linux-amd64.tar.gz"},
+		{Name: "aicsiy-linux-arm64.tar.gz", Size: 14_800_000, BrowserDownloadURL: "https://example.com/linux-arm64.tar.gz"},
+	}
+	if n, _, _, _ := selectReleaseAssetForMode(noLinuxAppImages, "linux", "amd64", false); n != "Aicsiy-v1.3.2-x86_64.AppImage" {
+		t.Fatalf("expected Aicsiy x86_64 AppImage, got %q", n)
+	}
+	if n, _, _, _ := selectReleaseAssetForMode(noLinuxAppImages, "linux", "arm64", false); n != "Aicsiy-v1.3.2-aarch64.AppImage" {
+		t.Fatalf("expected Aicsiy aarch64 AppImage, got %q", n)
+	}
 	if n, _, _, _ := selectReleaseAssetForMode([]githubReleaseAsset{
 		{Name: "aicsiy-v1.3.0-darwin-universal.dmg", Size: 20_000_000, BrowserDownloadURL: "https://example.com/uni.dmg"},
 	}, "darwin", "arm64", false); n != "aicsiy-v1.3.0-darwin-universal.dmg" {

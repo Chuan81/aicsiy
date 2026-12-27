@@ -125,7 +125,7 @@ jobs:
           [Desktop Entry]
           Type=Application
           Version=1.0
-          Name=aicsiy
+          Name=Aicsiy
           GenericName=Image Viewer
           Comment=All I Can See Is You — Native GPU Image Viewer & Quick-Edit Studio
           Exec=aicsiy %U
@@ -150,7 +150,7 @@ jobs:
           exec "`$HERE/usr/bin/aicsiy" "`$@"
           "@ | Set-Content -Path "$stage/AppRun" -Encoding ascii
               chmod +x "$stage/AppRun"
-              $appImage = "build/aicsiy-v$ver-linux-$arch.AppImage"
+              $appImage = "build/Aicsiy-v$ver-${{ matrix.appimage_arch }}.AppImage"
               $env:ARCH = '${{ matrix.appimage_arch }}'
               $env:APPIMAGE_EXTRACT_AND_RUN = '1'
               & $env:APPIMAGETOOL_PATH $stage $appImage
