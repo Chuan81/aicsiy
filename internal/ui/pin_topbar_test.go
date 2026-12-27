@@ -220,8 +220,9 @@ func TestTopBarPinButtonHitTestActiveStateAndToasts(t *testing.T) {
 			st.Settings.SetShortcut(app.ShortcutPin, app.KeyChord{Mods: myui.Alt, Key: myui.KeyP})
 			tt.Frame()
 			customTip := uiApp.topPinTip(tr)
-			if !strings.Contains(customTip, "Alt+P") {
-				t.Fatalf("expected custom shortcut in pin tooltip, got %q", customTip)
+			wantCustom := formatPlatformShortcutText("Alt+P")
+			if !strings.Contains(customTip, wantCustom) {
+				t.Fatalf("expected custom shortcut %q in pin tooltip, got %q", wantCustom, customTip)
 			}
 			if _, ok := tt.Find(customTip); !ok {
 				t.Fatalf("missing pin button with updated custom shortcut label %q", customTip)
