@@ -226,6 +226,13 @@ type State struct {
 	pendingFileReload         bool
 
 	navDir              int // +1 forward / -1 backward browsing momentum for asymmetric prefetch
+	lastNavigation      time.Time
+	navigationUntil     atomic.Pointer[time.Time] // also read by the EXIF directory scanner
+	lowResourceMode     bool
+	backgroundPaused    atomic.Bool
+	bgResumeMu          sync.Mutex
+	bgResumeCh          chan struct{}
+	memLimitHook        func(int64)
 	openGen             atomic.Uint64
 	pageGen             atomic.Uint64
 	colorProfileGen     atomic.Uint64
@@ -236,7 +243,9 @@ type State struct {
 	activePathKey       atomic.Pointer[string]
 	compareOtherPathKey atomic.Pointer[string]
 	fitMaxSide          atomic.Int32
+	previewLimit        atomic.Int32
 	fullNeighbor        atomic.Bool
+	fullPrimary         atomic.Bool
 	hydrateMu           sync.Mutex
 	pendingHydrate      *Playlist
 	pendingHydrateGen   uint64
@@ -248,22 +257,162 @@ type State struct {
 	sensitiveClipDigests map[[32]byte]struct{}
 }
 
+// A single step keeps the normal mode's immediate full-resolution behavior.
+// Only navigation (never opening a file, reloading it, or repainting) extends the delay.
+// Low Resource Mode uses a shorter single-step delay (still >100ms flip cadence) and keeps
+// the full 150ms delay during continuous bursts.
+const (
+	navigationSettleDelay          = 150 * time.Millisecond
+	lowResourceSingleSettleDelay   = 120 * time.Millisecond
+	lowResourceCacheBytes          = 96 << 20
+	lowResourceFitSide             = 1920
+	navigationPreviewSide          = 1280
+	NormalMemoryLimitBytes   int64 = 384 << 20
+	LowResourceMemoryLimitBytes int64 = 224 << 20
+)
+
+// MemoryLimitForMode returns the recommended Go soft memory limit for the active mode.
+func MemoryLimitForMode(lowResource bool) int64 {
+	if lowResource {
+		return LowResourceMemoryLimitBytes
+	}
+	return NormalMemoryLimitBytes
+}
+
+// SetMemoryLimitHook registers a callback invoked with MemoryLimitForMode(lowResource)
+// immediately on registration and whenever Settings.LowResourceMode changes in ApplySettings.
+func (s *State) SetMemoryLimitHook(fn func(int64)) {
+	s.memLimitHook = fn
+	if fn != nil {
+		fn(MemoryLimitForMode(s.Settings.LowResourceMode))
+	}
+}
+
+// BackgroundPaused reports whether background maintenance work is paused (e.g. window minimized).
+func (s *State) BackgroundPaused() bool {
+	return s != nil && s.backgroundPaused.Load()
+}
+
+// SetBackgroundPaused pauses or resumes non-essential background work (EXIF directory scans
+// and frequent watcher fallback polls) when the window is minimized or hidden. Safe from any goroutine.
+func (s *State) SetBackgroundPaused(paused bool) {
+	if s == nil {
+		return
+	}
+	prev := s.backgroundPaused.Swap(paused)
+	if prev == paused {
+		return
+	}
+	s.bgResumeMu.Lock()
+	if paused {
+		if s.bgResumeCh == nil {
+			s.bgResumeCh = make(chan struct{})
+		}
+	} else if s.bgResumeCh != nil {
+		close(s.bgResumeCh)
+		s.bgResumeCh = nil
+	}
+	s.bgResumeMu.Unlock()
+	if s.Watcher != nil {
+		s.Watcher.SetBackgroundPaused(paused)
+	}
+}
+
+func (s *State) waitWhileBackgroundPaused(ctx context.Context) bool {
+	for s.backgroundPaused.Load() {
+		s.bgResumeMu.Lock()
+		ch := s.bgResumeCh
+		if !s.backgroundPaused.Load() || ch == nil {
+			s.bgResumeMu.Unlock()
+			return ctx.Err() == nil
+		}
+		s.bgResumeMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ch:
+		}
+	}
+	return ctx.Err() == nil
+}
+
+func (s *State) clearPageDims() {
+	s.pageDimsMu.Lock()
+	if len(s.pageDims) > 0 {
+		s.pageDims = nil
+		s.pageDimsGen.Add(1)
+	}
+	s.pageDimsMu.Unlock()
+}
+
+func (s *State) recordNavigation(now time.Time) {
+	burst := now.Sub(s.lastNavigation) < navigationSettleDelay
+	if burst {
+		until := now.Add(navigationSettleDelay)
+		s.navigationUntil.Store(&until)
+	} else if s.Settings.LowResourceMode {
+		until := now.Add(lowResourceSingleSettleDelay)
+		s.navigationUntil.Store(&until)
+	} else {
+		s.navigationUntil.Store(nil)
+	}
+	s.lastNavigation = now
+}
+
+func (s *State) resetNavigation() {
+	s.lastNavigation = time.Time{}
+	s.navigationUntil.Store(nil)
+}
+
+// NavigationSettleRemaining is a hint for work that can wait until
+// the user stops stepping through pictures. Explicit pixel operations bypass it.
+func (s *State) NavigationSettleRemaining() time.Duration {
+	until := s.navigationUntil.Load()
+	if until == nil {
+		return 0
+	}
+	return max(0, time.Until(*until))
+}
+
+func (s *State) syncDecodePolicy() {
+	vp := &s.Viewport
+	full := (s.Settings.DefaultActual || s.Settings.LockZoom) && !vp.FitMode && !vp.FitWidthMode && !vp.FitHeightMode
+	if s.Compare.Active {
+		full = !s.Compare.SlotA.Viewport.FitMode || !s.Compare.SlotB.Viewport.FitMode
+	}
+	// During a burst the draw path rechecks the live viewport after settling.
+	// Compare slots have independent zoom levels, so let each slot request its
+	// own full-resolution pixels when memory is tight.
+	eager := full && s.NavigationSettleRemaining() == 0
+	s.fullNeighbor.Store(eager && !s.Settings.LowResourceMode)
+	s.fullPrimary.Store(eager && !(s.Settings.LowResourceMode && s.Compare.Active))
+
+	limit := 0
+	if s.Settings.LowResourceMode {
+		limit = lowResourceFitSide
+	}
+	// Only reduce the transient image when the settled view will ask for
+	// original pixels. Fit views keep their normal screen-resolution target.
+	if !s.Compare.Active && full && !eager && vp.Scale >= vp.ActualScale()*0.98 {
+		limit = navigationPreviewSide
+	}
+	s.previewLimit.Store(int32(limit))
+}
+
 func (s *State) syncNotifyMirrors() {
 	s.showFilmstripMirror.Store(s.Settings.ShowFilmstrip)
+	s.syncDecodePolicy()
 	if s.Compare.Active {
 		k1 := platform.PathKey(s.CompareFocusedPath())
 		k2 := platform.PathKey(s.CompareOtherPath())
-		full := s.Settings.DefaultActual || !s.Compare.SlotA.Viewport.FitMode || !s.Compare.SlotB.Viewport.FitMode
 		s.activePathKey.Store(&k1)
 		s.compareOtherPathKey.Store(&k2)
-		s.fullNeighbor.Store(full)
 		return
 	}
 	k := platform.PathKey(s.Playlist.Current())
 	empty := ""
 	s.activePathKey.Store(&k)
 	s.compareOtherPathKey.Store(&empty)
-	s.fullNeighbor.Store(s.Settings.DefaultActual || (s.Settings.LockZoom && !s.Viewport.FitMode && !s.Viewport.FitWidthMode))
 }
 
 // SyncFitProxyHint updates the physical viewport longest-side hint used for FitProxy neighbor
@@ -280,20 +429,19 @@ func (s *State) SyncFitProxyHint(stageW, stageH float32, dpi float64) {
 		phys = min(max(phys, 1440), 3840)
 		s.fitMaxSide.Store(int32(phys))
 	}
-	if s.Compare.Active {
-		full := s.Settings.DefaultActual || !s.Compare.SlotA.Viewport.FitMode || !s.Compare.SlotB.Viewport.FitMode
-		s.fullNeighbor.Store(full)
-		return
-	}
-	s.fullNeighbor.Store(s.Settings.DefaultActual || (s.Settings.LockZoom && !s.Viewport.FitMode && !s.Viewport.FitWidthMode))
+	s.syncDecodePolicy()
 }
 
 // FitProxyMaxSide returns the current physical viewport longest-side hint for FitProxy scaling/demotion.
 func (s *State) FitProxyMaxSide() int {
-	if v := int(s.fitMaxSide.Load()); v > 0 {
-		return v
+	side := int(s.fitMaxSide.Load())
+	if side <= 0 {
+		side = 2048
 	}
-	return 2048
+	if limit := int(s.previewLimit.Load()); limit > 0 {
+		return min(side, limit)
+	}
+	return side
 }
 
 func (s *State) shouldNotifyAssetReady(path string) bool {
@@ -381,6 +529,7 @@ func NewState(host WindowHost) *State {
 	s.Cache.FitOrFullDecode = decoder.DecodeForDisplay
 	s.Cache.FitProxyMaxSide = s.FitProxyMaxSide
 	s.Cache.FullNeighborMode = s.fullNeighbor.Load
+	s.Cache.FullPrimaryMode = s.fullPrimary.Load
 	s.Cache.PrimaryFitOnDemand = true
 	return s
 }
@@ -408,9 +557,32 @@ func (s *State) ApplySettings() {
 	archive.SetCustomCLI(s.Settings.ArchiveCLIPath)
 	archive.SetEncodingOverride(s.Settings.ArchiveEncoding)
 	archive.SetSpillQuotaMB(s.Settings.ArchiveSpillQuotaMB)
-	s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
+	sortChanged := s.Playlist.SortMode() != s.Settings.SortMode || s.Playlist.SortDesc() != s.Settings.SortDesc
+	if sortChanged {
+		s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
+	}
+	resourceChanged := s.lowResourceMode != s.Settings.LowResourceMode
+	if resourceChanged {
+		s.lowResourceMode = s.Settings.LowResourceMode
+		s.resetNavigation()
+		s.syncDecodePolicy()
+		budget := cache.DefaultMaxCacheBytes
+		if s.Settings.LowResourceMode {
+			budget = lowResourceCacheBytes
+		}
+		s.Cache.SetLowResourceMode(s.Settings.LowResourceMode)
+		s.Cache.SetMaxBytes(budget)
+		if s.memLimitHook != nil {
+			s.memLimitHook(MemoryLimitForMode(s.Settings.LowResourceMode))
+		}
+	}
+	if sortChanged || resourceChanged {
+		s.RestorePrefetch()
+	}
 	if s.Settings.SortMode == SortByDateTaken {
-		s.scheduleDateTakenScan()
+		if sortChanged || resourceChanged || s.dateTakenCancel == nil {
+			s.scheduleDateTakenScan()
+		}
 	} else {
 		s.cancelDateTakenScan()
 	}
@@ -482,6 +654,9 @@ func (s *State) StartWatcher() {
 		},
 	)
 	s.syncWatcher()
+	if s.backgroundPaused.Load() && s.Watcher != nil {
+		s.Watcher.SetBackgroundPaused(true)
+	}
 }
 
 func (s *State) syncWatcher() {
@@ -599,8 +774,14 @@ func (s *State) scheduleDateTakenScan() {
 	s.dateTakenCancel = cancel
 	gen := s.openGen.Load()
 	host := s.Host
+	// Applying dates sorts the entire playlist. Batch more of a large directory
+	// at once and bound the time to the first visible result on slow disks.
+	batchCap := min(512, max(32, len(pending)/32))
+	flushInterval := 80 * time.Millisecond
+	if s.Settings.LowResourceMode {
+		flushInterval *= 2
+	}
 	go func() {
-		const batchCap = 32
 		batch := make(map[string]int64, batchCap)
 		lastFlush := time.Now()
 		flush := func() {
@@ -620,7 +801,17 @@ func (s *State) scheduleDateTakenScan() {
 			})
 		}
 		for _, p := range pending {
-			if ctx.Err() != nil || s.openGen.Load() != gen {
+			if !s.waitWhileBackgroundPaused(ctx) {
+				return
+			}
+			for delay := s.NavigationSettleRemaining(); delay > 0; delay = s.NavigationSettleRemaining() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+			}
+			if !s.waitWhileBackgroundPaused(ctx) || s.openGen.Load() != gen {
 				return
 			}
 			if ts, ok := ReadDateTakenUnix(ctx, p); ok {
@@ -628,7 +819,7 @@ func (s *State) scheduleDateTakenScan() {
 			} else {
 				batch[p] = 0
 			}
-			if len(batch) >= batchCap || time.Since(lastFlush) >= 80*time.Millisecond {
+			if len(batch) >= batchCap || time.Since(lastFlush) >= flushInterval {
 				flush()
 			}
 		}
@@ -1393,7 +1584,11 @@ func (s *State) finishArchiveOpen(abs string, next *Playlist, session *archive.S
 	s.openGen.Add(1)
 	s.clearPendingHydration()
 	s.clearCompareState()
-	if platform.EqualPath(abs, s.Playlist.ArchivePath()) {
+	sameArchive := platform.EqualPath(abs, s.Playlist.ArchivePath())
+	if !sameArchive {
+		s.clearPageDims()
+	}
+	if sameArchive {
 		current := s.Playlist.Current()
 		for index, path := range next.files {
 			if platform.EqualPath(path, current) {
@@ -1451,6 +1646,7 @@ func (s *State) OpenPath(target string) error {
 		}
 	}
 	previousArchive := s.Playlist.ArchivePath()
+	previousDir := s.Playlist.Dir()
 	cur, err := s.Playlist.Open(target)
 	if err != nil {
 		return err
@@ -1461,6 +1657,9 @@ func (s *State) OpenPath(target string) error {
 	s.openGen.Add(1)
 	s.clearPendingHydration()
 	s.clearCompareState()
+	if previousArchive != "" || !platform.EqualPath(previousDir, s.Playlist.Dir()) {
+		s.clearPageDims()
+	}
 	if previousArchive != "" {
 		s.Cache.Clear()
 		if s.OnArchiveReloaded != nil {
@@ -1618,8 +1817,12 @@ func (s *State) OpenListAsyncPaths(paths []string, onDone func(loaded bool)) boo
 
 func (s *State) adoptOpenedPlaylist(scanned *Playlist) {
 	previousArchive := s.Playlist.ArchivePath()
+	previousDir := s.Playlist.Dir()
 	s.clearPendingHydration()
 	s.clearCompareState()
+	if previousArchive != "" || !platform.EqualPath(previousDir, scanned.Dir()) {
+		s.clearPageDims()
+	}
 	if previousArchive != "" {
 		s.Cache.Clear()
 		if s.OnArchiveReloaded != nil {
@@ -1696,6 +1899,9 @@ func (s *State) OpenPathsFast(paths []string) bool {
 		gen := s.openGen.Add(1)
 		s.clearPendingHydration()
 		s.clearCompareState()
+		if s.Playlist.IsArchive() || !platform.EqualPath(s.Playlist.Dir(), filepath.Dir(abs)) {
+			s.clearPageDims()
+		}
 		if s.Playlist.IsArchive() {
 			s.Cache.Clear()
 			if s.OnArchiveReloaded != nil {
@@ -1873,6 +2079,7 @@ func (s *State) OpenPaths(paths []string) bool {
 		return s.OpenPath(paths[0]) == nil && s.openGen.Load() != previous
 	}
 	previousArchive := s.Playlist.ArchivePath()
+	previousDir := s.Playlist.Dir()
 	cur := s.Playlist.OpenList(paths)
 	if cur == "" {
 		return false
@@ -1880,6 +2087,9 @@ func (s *State) OpenPaths(paths []string) bool {
 	s.openGen.Add(1)
 	s.clearPendingHydration()
 	s.clearCompareState()
+	if previousArchive != "" || !platform.EqualPath(previousDir, s.Playlist.Dir()) {
+		s.clearPageDims()
+	}
 	if previousArchive != "" {
 		s.Cache.Clear()
 		if s.OnArchiveReloaded != nil {
@@ -2008,7 +2218,7 @@ func (s *State) NextImage() bool {
 		return false
 	}
 	s.navDir = 1
-	s.onActiveChanged()
+	s.onNavigated()
 	if wrapped && s.OnNavBoundary != nil {
 		s.OnNavBoundary(true, true)
 	}
@@ -2028,7 +2238,7 @@ func (s *State) PrevImage() bool {
 		return false
 	}
 	s.navDir = -1
-	s.onActiveChanged()
+	s.onNavigated()
 	if wrapped && s.OnNavBoundary != nil {
 		s.OnNavBoundary(true, false)
 	}
@@ -2062,11 +2272,21 @@ func (s *State) JumpTo(idx int) bool {
 	} else {
 		s.navDir = 1
 	}
-	s.onActiveChanged()
+	s.onNavigated()
 	return true
 }
 
 func (s *State) onActiveChanged() {
+	s.resetNavigation()
+	s.applyActiveImage()
+}
+
+func (s *State) onNavigated() {
+	s.recordNavigation(time.Now())
+	s.applyActiveImage()
+}
+
+func (s *State) applyActiveImage() {
 	s.pageGen.Add(1)
 	if s.Settings.LockZoom {
 		// Preserve zoom scale, Fit/FitWidth/FitHeight mode, and pan offset across image switches; reset ephemeral rotation/flip.
@@ -2116,6 +2336,10 @@ func (s *State) onActiveChanged() {
 
 func (s *State) syncPrefetch() {
 	s.syncNotifyMirrors()
+	var prefetch cache.FitDecodeFunc
+	if s.Settings.LowResourceMode || s.NavigationSettleRemaining() > 0 {
+		prefetch = decoder.DecodeForPrefetch
+	}
 	if s.Compare.Active {
 		focusedPath := s.CompareFocusedPath()
 		otherPath := s.CompareOtherPath()
@@ -2140,20 +2364,27 @@ func (s *State) syncPrefetch() {
 		}
 		if anchorIdx >= 0 {
 			n := s.Playlist.Len()
-			for _, off := range []int{1, 2, -1} {
+			offsets := []int{s.navDir, 2 * s.navDir, -s.navDir}
+			if prefetch != nil {
+				offsets = offsets[:2]
+			}
+			visible := len(paths)
+			for _, off := range offsets {
 				idx := anchorIdx + off
 				if s.Settings.LoopNavigation && n > 0 {
 					idx = ((idx % n) + n) % n
 				}
 				if p := s.Playlist.At(idx); p != "" {
 					addUnique(p)
+					if prefetch != nil && len(paths) > visible {
+						break
+					}
 				}
 			}
 		}
-		s.Cache.SyncWindow(paths)
+		s.Cache.SyncWindowWithPrefetch(paths, prefetch)
 		return
 	}
-	s.Cache.SetPinnedPath("")
 	r := s.Cache.Radius()
 	var indices []int
 	if r <= 0 {
@@ -2163,6 +2394,12 @@ func (s *State) syncPrefetch() {
 		// for 0ms forward/backward stepping without blowing RAM on 7 concurrent full-res photos.
 		ahead := min(r, 2)
 		behind := 1
+		if prefetch != nil && (s.Settings.LowResourceMode || !s.Viewport.FitMode) {
+			ahead = 1
+		}
+		if s.Settings.LowResourceMode {
+			behind = 0
+		}
 		indices = s.Playlist.WindowIndicesDirLoop(ahead, behind, s.navDir, s.Settings.LoopNavigation)
 	}
 	paths := make([]string, 0, len(indices)+1)
@@ -2171,23 +2408,21 @@ func (s *State) syncPrefetch() {
 			paths = append(paths, p)
 		}
 	}
+	// Both pages are visible. Treat the partner like a compare slot so even a
+	// tight byte budget or a preview-only miss cannot leave the second page blank.
+	var partnerPath string
 	if s.ReadingLayout != ReadingSingle {
 		if spread := s.DualPagePair(s.Playlist.Index()); spread.IsPaired && spread.PartnerIdx >= 0 {
-			if partnerPath := s.Playlist.At(spread.PartnerIdx); partnerPath != "" {
-				found := false
-				for _, p := range paths {
-					if platform.EqualPath(p, partnerPath) {
-						found = true
-						break
-					}
-				}
-				if !found {
-					paths = append(paths, partnerPath)
-				}
+			partnerPath = s.Playlist.At(spread.PartnerIdx)
+			if partnerPath != "" {
+				key := platform.PathKey(partnerPath)
+				s.compareOtherPathKey.Store(&key)
+				paths = append(paths, partnerPath) // SyncWindow deduplicates paths.
 			}
 		}
 	}
-	s.Cache.SyncWindow(paths)
+	s.Cache.SetPinnedPath(partnerPath)
+	s.Cache.SyncWindowWithPrefetch(paths, prefetch)
 }
 
 // CurrentAsset returns the cache state and decoded asset for the active image.
@@ -2315,6 +2550,7 @@ func (s *State) ExitAnnotate() {
 
 // CloseImage closes the active image/folder and returns cleanly to the Welcome screen.
 func (s *State) CloseImage() {
+	s.resetNavigation()
 	s.CancelArchiveOpen()
 	s.CancelPendingOpen()
 	s.cancelDateTakenScan()

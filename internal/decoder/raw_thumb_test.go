@@ -83,6 +83,32 @@ func TestDecodeThumbnailRAWFallbackWhenNoEmbeddedJPEG(t *testing.T) {
 	}
 }
 
+type canceledThumbnailSource struct {
+	image.Image
+	t *testing.T
+}
+
+func (src canceledThumbnailSource) Bounds() image.Rectangle {
+	src.t.Fatal("started scaling after cancellation")
+	return image.Rectangle{}
+}
+
+func TestDecodeThumbnailStopsAfterCanceledSource(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "no-preview.orf")
+	if err := os.WriteFile(path, []byte("IIRO"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	replaceRAWSourceDecoder(t, func(context.Context, string, []byte) (image.Image, error) {
+		cancel()
+		return canceledThumbnailSource{t: t}, nil
+	})
+	if thumb, err := DecodeThumbnail(ctx, path, 128); thumb != nil || err != context.Canceled {
+		t.Fatalf("canceled thumbnail returned %v, %v", thumb, err)
+	}
+}
+
 func replaceRAWSourceDecoder(t *testing.T, handler SourceHandler) {
 	t.Helper()
 	registryMu.Lock()

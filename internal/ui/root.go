@@ -115,10 +115,7 @@ type AppUI struct {
 	exifEdit             exifEditModalState
 	exifExtraCache       map[string]editableEXIFValues
 	lastColorProfileGen  uint64
-	recentMu             sync.RWMutex
-	recentItems          []platform.RecentItem
-	recentLoaded         bool
-	recentLoading        atomic.Bool
+	recentBatch          recentBatch
 	recentStorePath      string
 	histMu               sync.Mutex
 	histAsync            struct {
@@ -278,7 +275,17 @@ type AppUI struct {
 	interactiveFastResample bool
 	wasWindowHidden         bool
 	wasHasImage             bool
+	wasGalleryOpen          bool
 	lastThumbCap            int
+	lastThumbBytes          int64
+	thumbLowResource        bool
+	thumbForegroundBusy     bool
+	settleWakeScheduled     bool
+	osHidden                atomic.Bool
+	wantHiddenTrim          atomic.Bool
+	wantIdleTrim            atomic.Bool
+	wantGPUTrim             atomic.Bool
+	wantGalleryEnterTrim    atomic.Bool
 	lastFolderKey           string
 	idleMemMu               sync.Mutex
 	idleMemTimer            *time.Timer
@@ -319,8 +326,17 @@ const (
 	mipOversampleBias           = 1.02
 	fitProxyUpscalePromoteRatio = 1.08
 	thumbCapDefault             = 112
-	thumbCapGallery             = 320
+	thumbCapGallery             = 144
 	thumbCapHidden              = 48
+	thumbCapDefaultLow          = 48
+	thumbCapGalleryLow          = 96
+	thumbCapHiddenLow           = 16
+	thumbBytesDefault           = int64(32 << 20)
+	thumbBytesGallery           = int64(64 << 20)
+	thumbBytesHidden            = int64(12 << 20)
+	thumbBytesDefaultLow        = int64(16 << 20)
+	thumbBytesGalleryLow        = int64(24 << 20)
+	thumbBytesHiddenLow         = int64(8 << 20)
 	idleMemorySettleDelay       = 3500 * time.Millisecond
 	idleOSFreeMinInterval       = 3 * time.Second
 	idleOSFreeMinDeadBytes      = 24 << 20
@@ -646,7 +662,12 @@ func (a *AppUI) armIdleMemorySettle() {
 		a.idleMemTimer.Reset(idleMemorySettleDelay)
 	} else {
 		a.idleMemTimer = time.AfterFunc(idleMemorySettleDelay, func() {
-			a.triggerIdleMemoryReturn(false)
+			a.wantIdleTrim.Store(true)
+			if a.State != nil && a.State.Host != nil {
+				a.State.Host.Update(func() {})
+			} else {
+				a.triggerIdleMemoryReturn(false)
+			}
 		})
 	}
 	a.idleMemMu.Unlock()
@@ -663,7 +684,181 @@ func (a *AppUI) stopIdleMemorySettle() {
 	a.idleMemMu.Unlock()
 }
 
+func thumbnailCapacity(low, gallery, hidden bool) int {
+	if low {
+		switch {
+		case hidden:
+			return thumbCapHiddenLow
+		case gallery:
+			return thumbCapGalleryLow
+		default:
+			return thumbCapDefaultLow
+		}
+	}
+	if hidden {
+		return thumbCapHidden
+	}
+	if gallery {
+		return thumbCapGallery
+	}
+	return thumbCapDefault
+}
+
+func thumbnailMaxBytes(low, gallery, hidden bool) int64 {
+	if low {
+		switch {
+		case hidden:
+			return thumbBytesHiddenLow
+		case gallery:
+			return thumbBytesGalleryLow
+		default:
+			return thumbBytesDefaultLow
+		}
+	}
+	if hidden {
+		return thumbBytesHidden
+	}
+	if gallery {
+		return thumbBytesGallery
+	}
+	return thumbBytesDefault
+}
+
+func (a *AppUI) syncThumbnailCapacity(hidden bool) {
+	if !a.State.GalleryOpen && a.galleryCancelKey.valid {
+		a.thumbStore.CancelOutside(nil)
+		a.galleryCancelKey.valid = false
+	}
+	low := a.State.Settings.LowResourceMode
+	if a.thumbLowResource != low {
+		a.thumbStore.SetLowResourceMode(low)
+		a.thumbLowResource = low
+	}
+	capacity := thumbnailCapacity(low, a.State.GalleryOpen, hidden)
+	if capacity != a.lastThumbCap {
+		a.thumbStore.SetMaxItems(capacity)
+		a.lastThumbCap = capacity
+	}
+	maxBytes := thumbnailMaxBytes(low, a.State.GalleryOpen, hidden)
+	if maxBytes != a.lastThumbBytes {
+		a.thumbStore.SetMaxBytes(maxBytes)
+		a.lastThumbBytes = maxBytes
+	}
+}
+
+func (a *AppUI) onGalleryClosed() {
+	a.wantGalleryEnterTrim.Store(false)
+	a.wantGPUTrim.Store(true)
+}
+
+func (a *AppUI) clearHistAndParadeRefs() {
+	a.histCache.valid = false
+	a.histCache.path = ""
+	a.histCache.thumb = nil
+	a.paradeCache.valid = false
+	a.paradeCache.path = ""
+	a.paradeCache.thumb = nil
+	a.histMu.Lock()
+	a.histAsync.pendingValid = false
+	a.histAsync.pendingPath = ""
+	a.histAsync.pendingThumb = nil
+	a.histAsync.readyValid = false
+	a.histAsync.readyPath = ""
+	a.histAsync.readyThumb = nil
+	a.histMu.Unlock()
+}
+
+func (a *AppUI) clearCompareGraderResources() {
+	if a.compareGrader == nil {
+		return
+	}
+	a.compareGrader.ClearAssetRefs()
+	a.compareGrader.ClearLUTCache()
+	a.compareGrader.ClearDisplayICCLUT()
+	if a.displayLUTKeys != nil {
+		delete(a.displayLUTKeys, a.compareGrader)
+	}
+}
+
+func (a *AppUI) exitCompareCleanup(commitFocus bool) {
+	if a == nil || a.State == nil {
+		return
+	}
+	a.State.ExitCompare(commitFocus)
+	a.compareUI.resetLoadingTimers()
+	a.clearCompareGraderResources()
+	if a.State.Cache != nil {
+		a.State.Cache.SetPinnedPath("")
+		a.State.Cache.TrimTo(a.State.Playlist.Current())
+	}
+	a.wantGPUTrim.Store(true)
+}
+
+// SetWindowHidden wires native OS minimize/hide/restore events so reclamation
+// executes promptly even when the OS suspends rendering frames under SW_MINIMIZE.
+func (a *AppUI) SetWindowHidden(hidden bool) {
+	if a == nil {
+		return
+	}
+	if hidden {
+		a.osHidden.Store(true)
+		a.wantHiddenTrim.Store(true)
+		if a.State != nil {
+			a.State.SetBackgroundPaused(true)
+		}
+		if a.metaStore != nil {
+			a.metaStore.CancelInFlight()
+		}
+		if a.State != nil && a.State.Host != nil {
+			a.State.Host.Update(func() {})
+		}
+		return
+	}
+	wasHidden := a.osHidden.Swap(false)
+	a.wantHiddenTrim.Store(false)
+	if a.State != nil {
+		a.State.SetBackgroundPaused(false)
+	}
+	if wasHidden && a.State != nil && a.State.Host != nil {
+		a.State.Host.Update(func() {})
+	}
+}
+
+// ReleaseResources releases per-window GPU caches, bitmaps, and global map entries on window teardown.
+func (a *AppUI) ReleaseResources() {
+	if a == nil {
+		return
+	}
+	a.stopIdleMemorySettle()
+	a.releasePresetThumbCaches()
+	a.releaseCustomPresetThumbCaches()
+	a.releaseEditExtra()
+	a.releaseWave2BState()
+	a.clearHistAndParadeRefs()
+	a.clearPixelInspectorSource()
+	a.disposeLoupeBitmap()
+	a.clearStageAsyncCaches()
+	a.clearGraderAssetRefs()
+	a.clearAllGraderDisplayICCLUTs()
+	if a.grader != nil {
+		a.grader.ClearLUTCache()
+	}
+	if a.compareGrader != nil {
+		a.compareGrader.ClearLUTCache()
+	}
+	a.drainDeferredDisposals()
+}
+
 func (a *AppUI) trimCacheToActive(c *myui.Context, shrinkThumbs bool) {
+	a.trimCacheToActiveMode(c, shrinkThumbs, shrinkThumbs)
+}
+
+func (a *AppUI) trimCacheToActiveMode(c *myui.Context, shrinkStage, shrinkThumbs bool) {
+	trulyHidden := a.osHidden.Load() || (c != nil && c.WindowHidden()) || c == nil
+	demoteAny := shrinkStage && !a.isEditingMode() &&
+		((a.State != nil && a.State.GalleryOpen && !shrinkThumbs) ||
+			(a.State != nil && a.State.Settings.LowResourceMode && trulyHidden))
+
 	if a.State != nil && a.State.Cache != nil {
 		if a.State.Compare.Active {
 			keepPrimary := a.State.CompareFocusedPath()
@@ -672,10 +867,10 @@ func (a *AppUI) trimCacheToActive(c *myui.Context, shrinkThumbs bool) {
 				keepPrimary = keepPinned
 				keepPinned = ""
 			}
-			if shrinkThumbs && !a.isEditingMode() {
+			if shrinkStage && !a.isEditingMode() {
 				maxSide := a.State.FitProxyMaxSide()
 				for _, slot := range a.State.CompareActiveSlots() {
-					if a.State.CompareSlotRef(slot).Viewport.FitMode {
+					if a.State.CompareSlotRef(slot).Viewport.FitMode || demoteAny {
 						if _, asset, _ := a.State.CompareAsset(slot); asset != nil {
 							if !asset.IsFitProxy() {
 								asset.DemoteToFitProxy(maxSide)
@@ -687,11 +882,15 @@ func (a *AppUI) trimCacheToActive(c *myui.Context, shrinkThumbs bool) {
 				}
 			}
 			a.State.Cache.SetPinnedPath(keepPinned)
-			a.State.Cache.TrimTo(keepPrimary)
+			if shrinkThumbs {
+				a.State.Cache.TrimToIdle(keepPrimary, true)
+			} else {
+				a.State.Cache.TrimTo(keepPrimary)
+			}
 			a.State.Cache.DrainEvicted()
 			a.clearGraderAssetRefs()
 		} else {
-			if shrinkThumbs && !a.isEditingMode() && a.State.Viewport.FitMode {
+			if shrinkStage && !a.isEditingMode() && (a.State.Viewport.FitMode || demoteAny) {
 				if _, curAsset, _ := a.State.CurrentAsset(); curAsset != nil {
 					if !curAsset.IsFitProxy() {
 						curAsset.DemoteToFitProxy(a.State.FitProxyMaxSide())
@@ -700,26 +899,46 @@ func (a *AppUI) trimCacheToActive(c *myui.Context, shrinkThumbs bool) {
 					}
 				}
 			}
-			a.State.Cache.TrimTo(a.State.Playlist.Current())
+			if shrinkThumbs {
+				a.State.Cache.TrimToIdle(a.State.Playlist.Current(), true)
+			} else {
+				a.State.Cache.TrimTo(a.State.Playlist.Current())
+			}
 			a.State.Cache.DrainEvicted()
 			a.clearGraderAssetRefs()
+			a.clearCompareGraderResources()
 		}
 	}
-	if shrinkThumbs {
+	if shrinkStage {
 		decoder.ClearPreparedRAWCache()
 		a.clearStageAsyncCaches()
+		a.clearHistAndParadeRefs()
+		if !a.isEditingMode() || shrinkThumbs {
+			a.releasePresetThumbCaches()
+			a.releaseCustomPresetThumbCaches()
+		}
+		if (!a.isEditingMode() && !a.Recipe.HasLUTEdits()) && a.grader != nil {
+			a.grader.ClearLUTCache()
+		}
+		if !a.pixelInsp.active {
+			a.clearPixelInspectorSource()
+		} else if shrinkThumbs {
+			a.releasePixelInspectorBuffers()
+		}
 		a.drainDeferredDisposals()
+	}
+	if shrinkThumbs {
+		if a.metaStore != nil {
+			a.metaStore.CancelInFlight()
+		}
 		if a.thumbStore != nil {
-			if a.lastThumbCap != thumbCapHidden {
-				a.thumbStore.SetMaxItems(thumbCapHidden)
-				a.lastThumbCap = thumbCapHidden
-			}
+			a.syncThumbnailCapacity(true)
 			a.thumbStore.DrainDisposed()
 		}
 	}
 	tryTrimGPU(c)
 	a.stopIdleMemorySettle()
-	a.triggerIdleMemoryReturn(true)
+	a.triggerIdleMemoryReturn(shrinkThumbs)
 }
 
 func folderKeyForPath(path string) string {
@@ -943,8 +1162,9 @@ func NewAppUI(state *app.State) *AppUI {
 		}
 	}
 	a.metaStore = cache.NewMetaStore(notify)
-	a.thumbStore = cache.NewThumbStore(thumbCapDefault, notify)
-	a.lastThumbCap = thumbCapDefault
+	a.lastThumbCap = thumbnailCapacity(state.Settings.LowResourceMode, state.GalleryOpen, false)
+	a.thumbStore = cache.NewThumbStore(a.lastThumbCap, notify)
+	a.syncThumbnailCapacity(false)
 	a.thumbStore.SkipBackground = func(p string) bool {
 		return !archive.IsVirtualPath(p) && platform.IsCloudPlaceholder(p)
 	}
@@ -971,8 +1191,8 @@ func NewAppUI(state *app.State) *AppUI {
 		dpi := float64(safePixelScale(p.Scale()))
 		logicalMipShrink := computeLogicalMipShrink(asset.Width, asset.Height, dst, dpi, crop, a.State.Viewport.Rotation90)
 		displayMipShrink := computeDisplayMipShrink(asset, dst, dpi, crop, a.State.Viewport.Rotation90)
-		if fitProxyNeedsFullRes(asset, a.State.Viewport, dst, dpi, crop, a.isEditingMode(), a.pixelInsp.active) && a.State != nil && a.State.Cache != nil {
-			a.State.Cache.RequestFullRes(asset.Path)
+		if fitProxyNeedsFullRes(asset, a.State.Viewport, dst, dpi, crop, a.isEditingMode(), a.pixelInsp.active) {
+			a.requestDisplayPixels(p, asset.Path, a.isEditingMode() || a.pixelInsp.active)
 		}
 		a.grader.FloatMode = 0
 		a.grader.HDRInput = false
@@ -1097,6 +1317,13 @@ func NewAppUI(state *app.State) *AppUI {
 		state.Viewport.Rotation90 = a.editRotation90
 		state.Viewport.FlipH = a.Recipe.FlipH
 		state.Viewport.FlipV = a.Recipe.FlipV
+		a.releasePresetThumbCaches()
+		a.releaseCustomPresetThumbCaches()
+		a.clearHistAndParadeRefs()
+		if !a.Recipe.HasLUTEdits() && a.grader != nil {
+			a.grader.ClearLUTCache()
+		}
+		a.wantGPUTrim.Store(true)
 	}
 	state.OnNavBoundary = nil
 	state.OnFileReloaded = func(path string) {
@@ -1813,32 +2040,40 @@ func (a *AppUI) View(c *myui.Context) {
 	a.lastFrameNow = c.Now()
 	st.SyncFitProxyHint(winW, winH, float64(st.Viewport.DeviceRatio()))
 
-	hidden := c.WindowHidden()
+	hidden := c.WindowHidden() || a.osHidden.Load()
 	hasImg := st.HasImage()
-	if hidden && !a.wasWindowHidden {
+	galleryOpen := st.GalleryOpen
+	galleryEntered := (galleryOpen && !a.wasGalleryOpen) || (a.wantGalleryEnterTrim.Swap(false) && galleryOpen)
+	galleryExited := !galleryOpen && a.wasGalleryOpen
+	hiddenTrim := a.wantHiddenTrim.Swap(false)
+	a.settleWakeScheduled = false
+	if (hidden && !a.wasWindowHidden) || hiddenTrim {
+		st.SetBackgroundPaused(true)
 		a.trimCacheToActive(c, true)
 	} else if !hasImg && a.wasHasImage {
 		a.trimCacheToActive(c, true)
 	} else if !hidden {
-		if a.wasWindowHidden && hasImg {
-			st.RestorePrefetch()
+		if a.wasWindowHidden {
+			st.SetBackgroundPaused(false)
+			if hasImg {
+				st.RestorePrefetch()
+			}
+		}
+		if galleryEntered {
+			a.trimCacheToActiveMode(c, true, false)
+		} else if galleryExited {
+			a.onGalleryClosed()
 		}
 		if a.thumbStore != nil {
-			wantThumbCap := thumbCapDefault
-			if st.GalleryOpen {
-				wantThumbCap = thumbCapGallery
-			}
-			if a.lastThumbCap != wantThumbCap {
-				a.thumbStore.SetMaxItems(wantThumbCap)
-				a.lastThumbCap = wantThumbCap
-			}
-			if !st.GalleryOpen && a.thumbStore.TargetSide() != 128 {
+			a.syncThumbnailCapacity(false)
+			if !galleryOpen && a.thumbStore.TargetSide() != 128 {
 				a.thumbStore.SetTargetSide(128)
 			}
 		}
 	}
 	a.wasWindowHidden = hidden
 	a.wasHasImage = hasImg
+	a.wasGalleryOpen = galleryOpen
 
 	curState, curAsset, _ := st.CurrentAsset()
 	if st.Compare.Active {
@@ -1868,6 +2103,42 @@ func (a *AppUI) View(c *myui.Context) {
 		a.lastColorProfileGen = gen
 		if a.thumbStore != nil {
 			a.thumbStore.Clear()
+		}
+	}
+	if a.thumbStore != nil {
+		remaining := st.NavigationSettleRemaining()
+		busy := hidden || (!st.GalleryOpen && (curState == cache.StateLoading || remaining > 0))
+		if busy != a.thumbForegroundBusy {
+			a.thumbStore.SetForegroundBusy(busy)
+			a.thumbForegroundBusy = busy
+		}
+		if remaining > 0 && !hidden && !st.GalleryOpen {
+			a.settleWakeScheduled = true
+			c.After(remaining)
+		}
+	}
+	if !hidden && !a.isContinuousGestureActive() && curState != cache.StateLoading && st.NavigationSettleRemaining() == 0 {
+		gpuTrim := a.wantGPUTrim.Swap(false)
+		idleTrim := a.wantIdleTrim.Swap(false)
+		if idleTrim {
+			if !st.Compare.Active {
+				a.clearCompareGraderResources()
+			}
+			if !a.isEditingMode() {
+				a.releasePresetThumbCaches()
+				a.releaseCustomPresetThumbCaches()
+			}
+		}
+		if gpuTrim || idleTrim {
+			st.Cache.DrainEvicted()
+			if a.thumbStore != nil {
+				a.thumbStore.DrainDisposed()
+			}
+			a.drainDeferredDisposals()
+			tryTrimGPU(c)
+		}
+		if idleTrim {
+			a.triggerIdleMemoryReturn(false)
 		}
 	}
 	a.updateHDRFloatCooldown(c, curState, curAsset)
@@ -2253,6 +2524,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	if ((!modalOpen && st.Mode == app.ModeInspect) || st.GalleryOpen) && !c.FocusTakesText() && st.Playlist.Len() > 1 && a.matchShortcut(c, app.ShortcutGallery, false) {
 		if st.GalleryOpen {
 			st.GalleryOpen = false
+			a.onGalleryClosed()
 		} else {
 			a.ToggleGallery()
 		}
@@ -2391,6 +2663,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.setPaletteOpen(false)
 		case st.GalleryOpen:
 			st.GalleryOpen = false
+			a.onGalleryClosed()
 			a.w2b().marquee = galleryMarquee{}
 		case st.SlideshowActive:
 			a.stopSlideshow()
@@ -2399,7 +2672,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		case st.Host != nil && st.Host.IsFullScreen():
 			st.Host.ToggleFullScreen()
 		case st.Compare.Active:
-			st.ExitCompare(true)
+			a.exitCompareCleanup(true)
 		case a.pixelInsp.active:
 			a.setPixelInspectorActive(c, false)
 		case a.adjustUI.wbPickerActive:
@@ -3103,84 +3376,6 @@ func (a *AppUI) effectiveRecentPath() string {
 	return ""
 }
 
-func (a *AppUI) recentSnapshot() []platform.RecentItem {
-	storePath := a.effectiveRecentPath()
-	a.recentMu.RLock()
-	loaded := a.recentLoaded
-	items := append([]platform.RecentItem(nil), a.recentItems...)
-	a.recentMu.RUnlock()
-	if !loaded && storePath != "" {
-		if a.shellExtras() == nil && !a.asyncOffloadForce {
-			got := platform.LoadRecentAt(storePath)
-			a.recentMu.Lock()
-			a.recentItems = got
-			a.recentLoaded = true
-			items = append([]platform.RecentItem(nil), got...)
-			a.recentMu.Unlock()
-		} else if a.recentLoading.CompareAndSwap(false, true) {
-			host := a.State.Host
-			go func() {
-				defer a.recentLoading.Store(false)
-				got := platform.LoadRecentAt(storePath)
-				a.recentMu.Lock()
-				a.recentItems = got
-				a.recentLoaded = true
-				a.recentMu.Unlock()
-				if host != nil {
-					host.Update(func() {})
-				}
-			}()
-		}
-	}
-	return items
-}
-
-func (a *AppUI) recordRecentAsync(target string) {
-	storePath := a.effectiveRecentPath()
-	if storePath == "" || strings.TrimSpace(target) == "" {
-		return
-	}
-	write := func() {
-		items, err := platform.RecordRecentAt(storePath, target)
-		if err != nil {
-			return
-		}
-		a.recentMu.Lock()
-		a.recentItems = items
-		a.recentLoaded = true
-		a.recentMu.Unlock()
-	}
-	if a.shellExtras() == nil && !a.asyncOffloadForce {
-		write()
-		return
-	}
-	host := a.State.Host
-	go func() {
-		write()
-		if host != nil {
-			host.Update(func() {})
-		}
-	}()
-}
-
-func (a *AppUI) clearRecentHistory(c *myui.Context) {
-	storePath := a.effectiveRecentPath()
-	a.recentMu.Lock()
-	a.recentItems = nil
-	a.recentLoaded = true
-	a.recentMu.Unlock()
-	if storePath != "" {
-		if a.shellExtras() == nil && !a.asyncOffloadForce {
-			_ = platform.ClearRecentAt(storePath)
-		} else {
-			go func() {
-				_ = platform.ClearRecentAt(storePath)
-			}()
-		}
-	}
-	a.notify(c, a.tr().ToastRecentCleared)
-}
-
 func (a *AppUI) openNewWindow(c *myui.Context, paths ...string) {
 	if a.State.Host == nil {
 		return
@@ -3726,6 +3921,24 @@ func fitProxyNeedsFullRes(
 	dstPhysH := float64(dst.H) * dpi
 	return (availW > 0 && dstPhysW > availW*fitProxyUpscalePromoteRatio) ||
 		(availH > 0 && dstPhysH > availH*fitProxyUpscalePromoteRatio)
+}
+
+// Recheck the live viewport after navigation settles. A new step, a return to
+// Fit or closing the image invalidates the old request without a background timer.
+func (a *AppUI) requestDisplayPixels(p *myui.Painter, path string, immediate bool) {
+	if !immediate {
+		if a.wasWindowHidden || a.osHidden.Load() {
+			return
+		}
+		if remaining := a.State.NavigationSettleRemaining(); remaining > 0 {
+			if !a.settleWakeScheduled {
+				a.settleWakeScheduled = true
+				p.After(remaining)
+			}
+			return
+		}
+	}
+	a.State.Cache.RequestFullRes(path)
 }
 
 // requestFullResIfNeeded promotes a cached FitProxy asset to full-resolution L0 whenever

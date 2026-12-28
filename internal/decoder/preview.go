@@ -1,6 +1,7 @@
 package decoder
 
 import (
+	"encoding/binary"
 	"image"
 	"image/color"
 	"math"
@@ -16,6 +17,32 @@ const PreviewMaxSide = 512
 // averages a k×k grid (k <= 4) of premultiplied samples spread evenly across its source footprint, so
 // downscaled detail blends smoothly instead of aliasing like nearest-neighbor point sampling.
 // Fast paths read *image.YCbCr, *image.NRGBA, *image.RGBA and *image.Gray directly.
+// divSamplesU32 computes (sum + n/2) / n for n = k*k with k in {1, 2, 3, 4} and sum <= 16*255.
+// Exact for every valid input (k=3 uses 0x1C72/65536).
+func divSamplesU32(sum uint32, k int) uint32 {
+	switch k {
+	case 1:
+		return sum
+	case 2:
+		return (sum + 2) >> 2
+	case 3:
+		return ((sum + 4) * 0x1C72) >> 16
+	default: // 4
+		return (sum + 8) >> 4
+	}
+}
+
+// div255Exact computes x / 255 without division for all 0 <= x <= 65535.
+func div255Exact(x uint32) uint32 {
+	t := x + 1
+	return (t + (t >> 8)) >> 8
+}
+
+// div255Wide computes x / 255 without division for all uint32 values.
+func div255Wide(x uint32) uint32 {
+	return uint32((uint64(x) * 0x80808081) >> 39)
+}
+
 func MakePreview(src image.Image, maxSide int) *image.NRGBA {
 	if src == nil || maxSide <= 0 {
 		return nil
@@ -59,8 +86,9 @@ func MakePreview(src image.Image, maxSide int) *image.NRGBA {
 
 	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
 
-	// Ultra-fast parallel integer direct slice path for premultiplied *image.RGBA (zero closures, zero float divides per pixel).
 	if rgba, ok := src.(*image.RGBA); ok {
+		// Sum R/B and G/A in separate 16-bit lanes. Each sum is at most 4*4*255 = 4080.
+		const mask = 0x00ff00ff
 		nSamples := uint32(k * k)
 		opaqueTarget := 255 * nSamples
 		for i, sx := range cols {
@@ -76,34 +104,34 @@ func MakePreview(src image.Image, maxSide int) *image.NRGBA {
 				}
 				dRow := dst.Pix[oy*dst.Stride : oy*dst.Stride+dw*4]
 				for ox := 0; ox < dw; ox++ {
-					var sr, sg, sb, sa uint32
+					var rb, ga uint32
 					cSlice := cols[ox*k : ox*k+k]
-					for j := 0; j < k; j++ {
-						rBase := rows[j]
-						for _, coff := range cSlice {
-							off := rBase + coff
-							sr += uint32(pix[off+0])
-							sg += uint32(pix[off+1])
-							sb += uint32(pix[off+2])
-							sa += uint32(pix[off+3])
+					for _, row := range rows[:k] {
+						for _, col := range cSlice {
+							off := row + col
+							px := binary.LittleEndian.Uint32(pix[off : off+4])
+							rb += px & mask
+							ga += (px >> 8) & mask
 						}
 					}
-					o := ox * 4
+					sr, sb := rb&0xffff, rb>>16
+					sg, sa := ga&0xffff, ga>>16
+					out := dRow[ox*4 : ox*4+4]
 					if sa == 0 {
-						dRow[o+0], dRow[o+1], dRow[o+2], dRow[o+3] = 0, 0, 0, 0
+						clear(out)
 						continue
 					}
 					if sa == opaqueTarget {
-						dRow[o+0] = uint8((sr + nSamples/2) / nSamples)
-						dRow[o+1] = uint8((sg + nSamples/2) / nSamples)
-						dRow[o+2] = uint8((sb + nSamples/2) / nSamples)
-						dRow[o+3] = 255
+						r := divSamplesU32(sr, k)
+						g := divSamplesU32(sg, k)
+						b := divSamplesU32(sb, k)
+						binary.LittleEndian.PutUint32(out, r|g<<8|b<<16|0xFF000000)
 						continue
 					}
-					dRow[o+0] = uint8(min((sr*255+sa/2)/sa, 255))
-					dRow[o+1] = uint8(min((sg*255+sa/2)/sa, 255))
-					dRow[o+2] = uint8(min((sb*255+sa/2)/sa, 255))
-					dRow[o+3] = uint8((sa + nSamples/2) / nSamples)
+					out[0] = uint8(min((sr*255+sa/2)/sa, 255))
+					out[1] = uint8(min((sg*255+sa/2)/sa, 255))
+					out[2] = uint8(min((sb*255+sa/2)/sa, 255))
+					out[3] = uint8(divSamplesU32(sa, k))
 				}
 			}
 		}
@@ -416,6 +444,94 @@ func MakePreview(src image.Image, maxSide int) *image.NRGBA {
 		return dst
 	}
 
+	if ycbcr, ok := src.(*image.YCbCr); ok {
+		ycbcrCols := make([]int, dw*k)
+		for i, sx := range cols {
+			ycbcrCols[i] = sx
+		}
+		minX, minY := ycbcr.Rect.Min.X, ycbcr.Rect.Min.Y
+		ratio := ycbcr.SubsampleRatio
+		yPix, cbPix, crPix := ycbcr.Y, ycbcr.Cb, ycbcr.Cr
+		yStride, cStride := ycbcr.YStride, ycbcr.CStride
+		processYCbCr := func(y0, y1 int) {
+			var rows [4]int
+			for oy := y0; oy < y1; oy++ {
+				for j := 0; j < k; j++ {
+					y := int((float64(oy) + (float64(j)+0.5)/float64(k)) * fy)
+					rows[j] = b.Min.Y + min(y, sh-1)
+				}
+				dRow := dst.Pix[oy*dst.Stride : oy*dst.Stride+dw*4]
+				_ = dRow[dw*4-1]
+				for ox := 0; ox < dw; ox++ {
+					var sr, sg, sb uint32
+					cSlice := ycbcrCols[ox*k : ox*k+k]
+					switch ratio {
+					case image.YCbCrSubsampleRatio420:
+						for _, py := range rows[:k] {
+							yiRow := (py - minY) * yStride
+							ciRow := (py/2 - minY/2) * cStride
+							cxOff := minX / 2
+							for _, px := range cSlice {
+								ci := ciRow + px/2 - cxOff
+								rr, gg, bb := fastYCbCrToRGB(yPix[yiRow+px-minX], cbPix[ci], crPix[ci])
+								sr += uint32(rr)
+								sg += uint32(gg)
+								sb += uint32(bb)
+							}
+						}
+					case image.YCbCrSubsampleRatio422:
+						for _, py := range rows[:k] {
+							yiRow := (py - minY) * yStride
+							ciRow := (py - minY) * cStride
+							cxOff := minX / 2
+							for _, px := range cSlice {
+								ci := ciRow + px/2 - cxOff
+								rr, gg, bb := fastYCbCrToRGB(yPix[yiRow+px-minX], cbPix[ci], crPix[ci])
+								sr += uint32(rr)
+								sg += uint32(gg)
+								sb += uint32(bb)
+							}
+						}
+					case image.YCbCrSubsampleRatio444:
+						for _, py := range rows[:k] {
+							yiRow := (py - minY) * yStride
+							ciRow := (py - minY) * cStride
+							for _, px := range cSlice {
+								dx := px - minX
+								ci := ciRow + dx
+								rr, gg, bb := fastYCbCrToRGB(yPix[yiRow+dx], cbPix[ci], crPix[ci])
+								sr += uint32(rr)
+								sg += uint32(gg)
+								sb += uint32(bb)
+							}
+						}
+					default:
+						for _, py := range rows[:k] {
+							yiRow := (py - minY) * yStride
+							for _, px := range cSlice {
+								ci := ycbcr.COffset(px, py)
+								rr, gg, bb := fastYCbCrToRGB(yPix[yiRow+px-minX], cbPix[ci], crPix[ci])
+								sr += uint32(rr)
+								sg += uint32(gg)
+								sb += uint32(bb)
+							}
+						}
+					}
+					r := divSamplesU32(sr, k)
+					g := divSamplesU32(sg, k)
+					bl := divSamplesU32(sb, k)
+					binary.LittleEndian.PutUint32(dRow[ox*4:], r|g<<8|bl<<16|0xFF000000)
+				}
+			}
+		}
+		if dw*dh >= 32768 {
+			runRowsRange(dh, processYCbCr)
+		} else {
+			processYCbCr(0, dh)
+		}
+		return dst
+	}
+
 	sample := previewSampler(src)
 	processRows := func(y0, y1 int) {
 		var rows [4]int
@@ -474,6 +590,8 @@ func (p nrgbaPreview) rows(y0, y1 int) {
 	var rows [4]int
 	k := p.k
 	nSamples := uint32(k * k)
+	opaqueTarget := 255 * nSamples
+	const mask = 0x00ff00ff
 	w, h := p.dst.Rect.Dx(), p.src.Rect.Dy()
 	pix := p.src.Pix
 	for oy := y0; oy < y1; oy++ {
@@ -482,9 +600,28 @@ func (p nrgbaPreview) rows(y0, y1 int) {
 			rows[j] = min(y, h-1) * p.src.Stride
 		}
 		dst := p.dst.Pix[oy*p.dst.Stride : oy*p.dst.Stride+w*4]
+		_ = dst[w*4-1]
 		for ox := 0; ox < w; ox++ {
-			var sr, sg, sb, sa uint32
+			var rb, ga uint32
+			allOpaque := uint32(0xFF000000)
 			cols := p.colOffs[ox*k : ox*k+k]
+			for _, row := range rows[:k] {
+				for _, col := range cols {
+					px := binary.LittleEndian.Uint32(pix[row+col:])
+					allOpaque &= px
+					rb += px & mask
+					ga += (px >> 8) & mask
+				}
+			}
+			out := dst[ox*4 : ox*4+4]
+			if allOpaque == 0xFF000000 {
+				r := divSamplesU32(rb&0xffff, k)
+				g := divSamplesU32(ga&0xffff, k)
+				b := divSamplesU32(rb>>16, k)
+				binary.LittleEndian.PutUint32(out, r|g<<8|b<<16|0xFF000000)
+				continue
+			}
+			var sr, sg, sb, sa uint32
 			for _, row := range rows[:k] {
 				for _, col := range cols {
 					off := row + col
@@ -496,15 +633,21 @@ func (p nrgbaPreview) rows(y0, y1 int) {
 					sa += a
 				}
 			}
-			out := dst[ox*4 : ox*4+4]
 			if sa == 0 {
 				clear(out)
+				continue
+			}
+			if sa == opaqueTarget {
+				r := divSamplesU32(rb&0xffff, k)
+				g := divSamplesU32(ga&0xffff, k)
+				b := divSamplesU32(rb>>16, k)
+				binary.LittleEndian.PutUint32(out, r|g<<8|b<<16|0xFF000000)
 				continue
 			}
 			out[0] = uint8(min((sr+sa/2)/sa, 255))
 			out[1] = uint8(min((sg+sa/2)/sa, 255))
 			out[2] = uint8(min((sb+sa/2)/sa, 255))
-			out[3] = uint8((sa + nSamples/2) / nSamples)
+			out[3] = uint8(divSamplesU32(sa, k))
 		}
 	}
 }

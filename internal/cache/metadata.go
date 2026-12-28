@@ -10,8 +10,11 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
+	"weak"
 
 	"aicsiy/internal/archive"
+	"aicsiy/internal/decoder"
 	"aicsiy/internal/imgmeta"
 )
 
@@ -47,41 +50,75 @@ type MetaRecord struct {
 	Meta     ImageMeta
 	Swatches []Swatch
 	Hist     Histogram
-	MetaDone bool
-	PalDone  bool
-	metaGen  uint64
+	MetaDone bool // scheduled or complete
+	PalDone  bool // scheduled or complete
+}
+
+// MetaRequest limits background work to what the visible drawer uses.
+type MetaRequest uint8
+
+const (
+	MetaCached    MetaRequest = iota // navigation in progress, serve existing data only
+	MetaHistogram                    // adjustments without the information drawer
+	MetaAll                          // EXIF, palette and histogram
+)
+
+type metaSource struct {
+	modified time.Time
+	size     int64
+}
+
+// A page switch or a preview upgrade can replace pixels without changing the
+// source file. Track identity without retaining evicted thumbnail buffers.
+type metaThumb struct {
+	nrgba weak.Pointer[image.NRGBA]
+	rgba  weak.Pointer[image.RGBA]
+}
+
+func (id metaThumb) matches(thumb image.Image) bool {
+	switch img := thumb.(type) {
+	case *image.NRGBA:
+		return id.nrgba.Value() == img
+	case *image.RGBA:
+		return id.rgba.Value() == img
+	default:
+		return id == (metaThumb{})
+	}
+}
+
+type metaEntry struct {
+	MetaRecord
+	source   metaSource
+	thumb    metaThumb
+	histDone bool // includes transparent images with an invalid histogram
 	path     string
 	key      string
 	lruElem  *list.Element
 }
 
 type metaJob struct {
-	key    string
-	path   string
-	gen    uint64
-	target *MetaRecord
-	ctx    context.Context
-	cancel context.CancelFunc
+	target  *metaEntry
+	ctx     context.Context
+	cancel  context.CancelFunc
+	started bool
 }
 
-type palJob struct {
-	key    string
-	path   string
-	thumb  image.Image
-	target *MetaRecord
+type pixelJob struct {
+	target  *metaEntry
+	thumb   image.Image
+	started bool
 }
 
-// MetaStore caches EXIF parsing and 5-color palette extraction asynchronously per path with O(1) LRU eviction.
-// Pending unstarted jobs are prioritized to the latest active path, and stale in-flight EXIF jobs are canceled
-// on path switches so rapid scrubbing over archives/NAS never stalls behind old reads.
+// MetaStore caches EXIF and thumbnail analysis per path with O(1) LRU eviction.
+// Only the latest request of each kind can publish, even if an older worker
+// finishes after returning to the same path.
 type MetaStore struct {
 	mu            sync.RWMutex
-	records       map[string]*MetaRecord
-	byRaw         map[string]*MetaRecord
+	records       map[string]*metaEntry
+	byRaw         map[string]*metaEntry
 	lru           list.List
-	pendingMeta   *metaJob
-	pendingPal    *palJob
-	activeMeta    map[*metaJob]struct{}
+	meta          *metaJob
+	pixels        *pixelJob
 	activeWorkers int
 	maxWorkers    int
 	onUpdate      func()
@@ -96,12 +133,35 @@ const (
 // NewMetaStore creates a new async metadata + palette cache.
 func NewMetaStore(onUpdate func()) *MetaStore {
 	return &MetaStore{
-		records:    make(map[string]*MetaRecord),
-		byRaw:      make(map[string]*MetaRecord),
-		activeMeta: make(map[*metaJob]struct{}),
+		records:    make(map[string]*metaEntry),
+		byRaw:      make(map[string]*metaEntry),
 		maxWorkers: min(max(runtime.GOMAXPROCS(0)/4, 2), 4),
 		onUpdate:   onUpdate,
 	}
+}
+
+func (ms *MetaStore) cancelPixelsLocked() {
+	if ms.pixels != nil {
+		ms.pixels.target.PalDone = false
+		ms.pixels = nil
+	}
+}
+
+func (ms *MetaStore) cancelExceptLocked(keep *metaEntry) {
+	if ms.meta != nil && ms.meta.target != keep {
+		ms.meta.cancel()
+		ms.meta.target.MetaDone = false
+		ms.meta = nil
+	}
+	if ms.pixels != nil && ms.pixels.target != keep {
+		ms.cancelPixelsLocked()
+	}
+}
+
+func (ms *MetaStore) removeLocked(rec *metaEntry) {
+	ms.lru.Remove(rec.lruElem)
+	delete(ms.records, rec.key)
+	delete(ms.byRaw, rec.path)
 }
 
 // Invalidate removes cached metadata and palette records for path so subsequent reads reload fresh data.
@@ -111,44 +171,29 @@ func (ms *MetaStore) Invalidate(path string) {
 	}
 	key := cachePathKey(path)
 	ms.mu.Lock()
-	if ms.pendingMeta != nil && ms.pendingMeta.key == key {
-		ms.pendingMeta.cancel()
-		ms.pendingMeta = nil
-	}
-	if ms.pendingPal != nil && ms.pendingPal.key == key {
-		ms.pendingPal = nil
-	}
-	for job := range ms.activeMeta {
-		if job.key == key {
-			job.cancel()
+	if rec := ms.records[key]; rec != nil {
+		if rec.lruElem == ms.lru.Back() {
+			ms.cancelExceptLocked(nil)
 		}
+		ms.removeLocked(rec)
 	}
-	if rec, ok := ms.records[key]; ok {
-		if rec.lruElem != nil {
-			ms.lru.Remove(rec.lruElem)
-			rec.lruElem = nil
-		}
-		delete(ms.records, key)
-		if ms.byRaw[rec.path] == rec {
-			delete(ms.byRaw, rec.path)
-		}
-	}
+	ms.mu.Unlock()
+}
+
+// CancelInFlight cancels active EXIF reads and queued pixel analysis jobs without
+// discarding already-completed cached metadata records.
+func (ms *MetaStore) CancelInFlight() {
+	ms.mu.Lock()
+	ms.cancelExceptLocked(nil)
 	ms.mu.Unlock()
 }
 
 // Clear drops all cached metadata and palette records and cancels any in-flight EXIF reads.
 func (ms *MetaStore) Clear() {
 	ms.mu.Lock()
-	if ms.pendingMeta != nil {
-		ms.pendingMeta.cancel()
-		ms.pendingMeta = nil
-	}
-	ms.pendingPal = nil
-	for job := range ms.activeMeta {
-		job.cancel()
-	}
-	ms.records = make(map[string]*MetaRecord)
-	ms.byRaw = make(map[string]*MetaRecord)
+	ms.cancelExceptLocked(nil)
+	clear(ms.records)
+	clear(ms.byRaw)
 	ms.lru.Init()
 	ms.mu.Unlock()
 }
@@ -156,75 +201,96 @@ func (ms *MetaStore) Clear() {
 func (ms *MetaStore) runWorker() {
 	for {
 		ms.mu.Lock()
-		var mj *metaJob
-		var pj *palJob
-		if ms.pendingMeta != nil {
-			mj = ms.pendingMeta
-			ms.pendingMeta = nil
-			ms.activeMeta[mj] = struct{}{}
-		} else if ms.pendingPal != nil {
-			pj = ms.pendingPal
-			ms.pendingPal = nil
+		if job := ms.meta; job != nil && !job.started {
+			job.started = true
+			ms.mu.Unlock()
+			meta := ReadEXIFContext(job.ctx, job.target.path)
+			job.cancel()
+			ms.mu.Lock()
+			if ms.meta != job {
+				ms.mu.Unlock()
+				continue
+			}
+			job.target.Meta = meta
+			ms.meta = nil
+		} else if job := ms.pixels; job != nil && !job.started {
+			job.started = true
+			rec := job.target
+			if !rec.histDone {
+				ms.mu.Unlock()
+				hist := ComputeHistogram(job.thumb)
+				ms.mu.Lock()
+				if ms.pixels != job {
+					ms.mu.Unlock()
+					continue
+				}
+				rec.Hist = hist
+				rec.histDone = true
+			}
+			// An inspector request can upgrade a histogram-only job in flight.
+			if rec.PalDone {
+				ms.mu.Unlock()
+				swatches := ExtractPalette(job.thumb, 5)
+				ms.mu.Lock()
+				if ms.pixels != job {
+					ms.mu.Unlock()
+					continue
+				}
+				rec.Swatches = swatches
+			}
+			ms.pixels = nil
 		} else {
 			ms.activeWorkers--
 			ms.mu.Unlock()
 			return
 		}
-		ms.mu.Unlock()
-
-		if mj != nil {
-			meta := ReadEXIFContext(mj.ctx, mj.path)
-			canceled := mj.ctx.Err() != nil
-			mj.cancel()
-			ms.mu.Lock()
-			delete(ms.activeMeta, mj)
-			updated := false
-			if r, exists := ms.records[mj.key]; exists && r == mj.target && r.metaGen == mj.gen {
-				if canceled {
-					// Superseded mid-flight: allow re-scheduling if the user returns to this image.
-					r.MetaDone = false
-				} else {
-					r.Meta = meta
-					updated = true
-				}
-			}
-			cb := ms.onUpdate
-			ms.mu.Unlock()
-			if updated && cb != nil {
-				cb()
-			}
-			continue
-		}
-
-		swatches := ExtractPalette(pj.thumb, 5)
-		hist := ComputeHistogram(pj.thumb)
-		ms.mu.Lock()
-		updated := false
-		if r, exists := ms.records[pj.key]; exists && r == pj.target {
-			r.Swatches = swatches
-			r.Hist = hist
-			updated = true
-		}
 		cb := ms.onUpdate
 		ms.mu.Unlock()
-		if updated && cb != nil {
+		if cb != nil {
 			cb()
 		}
 	}
 }
 
-// Get returns the current snapshot for path and triggers async EXIF / palette extraction if needed.
-// Any unstarted or stale in-flight EXIF jobs for previously scrubbed paths are superseded/canceled
-// so the active image always runs first.
+// Get returns a snapshot and requests EXIF and (when thumb is supplied) pixel analysis.
 func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
+	return ms.get(path, thumb, metaSource{}, MetaAll)
+}
+
+// GetForAsset checks the decoded file version without filesystem I/O on the UI thread.
+// A cached-only lookup also retires superseded work without creating a new entry.
+func (ms *MetaStore) GetForAsset(path string, asset *decoder.Asset, request MetaRequest) MetaRecord {
+	if asset == nil {
+		return ms.get(path, nil, metaSource{}, request)
+	}
+	source := metaSource{modified: asset.SourceModified, size: asset.FileSize}
+	rec := ms.get(path, asset.Thumb, source, request)
+	if asset.Thumb == nil {
+		rec.Hist = Histogram{}
+		rec.Swatches = nil
+		rec.PalDone = false
+	}
+	return rec
+}
+
+func (ms *MetaStore) get(path string, thumb image.Image, source metaSource, request MetaRequest) MetaRecord {
 	if path == "" {
 		return MetaRecord{}
 	}
-	// Fast RLock hit when record is already scheduled/complete, MRU-hot, and no stale work is queued.
+	if thumb == (*image.NRGBA)(nil) || thumb == (*image.RGBA)(nil) {
+		thumb = nil
+	}
+
+	// All queued and active jobs belong to the MRU entry. A repeated frame
+	// can use it even while its EXIF or pixel analysis is still running.
 	ms.mu.RLock()
-	if rec, ok := ms.byRaw[path]; ok && rec.MetaDone && (rec.PalDone || thumb == nil) &&
-		rec.lruElem == ms.lru.Back() && ms.pendingMeta == nil && ms.pendingPal == nil && len(ms.activeMeta) == 0 {
-		snap := *rec
+	rec := ms.byRaw[path]
+	if rec != nil && rec.lruElem == ms.lru.Back() &&
+		(source == (metaSource{}) || rec.source == source) &&
+		(thumb == nil || rec.thumb.matches(thumb)) &&
+		(request != MetaAll || rec.MetaDone && (thumb == nil || rec.PalDone)) &&
+		(request == MetaCached || thumb == nil || rec.histDone || ms.pixels != nil) {
+		snap := rec.MetaRecord
 		ms.mu.RUnlock()
 		return snap
 	}
@@ -232,75 +298,71 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 
 	key := cachePathKey(path)
 	ms.mu.Lock()
-	if ms.pendingMeta != nil && ms.pendingMeta.key != key {
-		ms.pendingMeta.target.metaGen++
-		ms.pendingMeta.target.MetaDone = false
-		ms.pendingMeta.cancel()
-		ms.pendingMeta = nil
+	rec = ms.records[key]
+	if rec != nil && source != (metaSource{}) && rec.source != (metaSource{}) && rec.source != source {
+		ms.removeLocked(rec)
+		rec = nil
 	}
-	for job := range ms.activeMeta {
-		if job.key != key {
-			job.target.metaGen++
-			job.target.MetaDone = false
-			job.cancel()
+	ms.cancelExceptLocked(rec)
+	if rec == nil {
+		if request == MetaCached || request == MetaHistogram && thumb == nil {
+			ms.mu.Unlock()
+			return MetaRecord{}
 		}
-	}
-	if ms.pendingPal != nil && ms.pendingPal.key != key {
-		ms.pendingPal.target.PalDone = false
-		ms.pendingPal = nil
-	}
-
-	rec, ok := ms.records[key]
-	if !ok {
 		if ms.lru.Len() >= maxRecords {
-			if front := ms.lru.Front(); front != nil {
-				oldest := front.Value.(*MetaRecord)
-				ms.lru.Remove(front)
-				oldest.lruElem = nil
-				delete(ms.records, oldest.key)
-				if ms.byRaw[oldest.path] == oldest {
-					delete(ms.byRaw, oldest.path)
-				}
-			}
+			ms.removeLocked(ms.lru.Front().Value.(*metaEntry))
 		}
-		rec = &MetaRecord{path: path, key: key}
+		rec = &metaEntry{path: path, key: key}
 		rec.lruElem = ms.lru.PushBack(rec)
 		ms.records[key] = rec
 		ms.byRaw[path] = rec
-	} else if rec.lruElem != nil && rec.lruElem != ms.lru.Back() {
+	} else {
 		ms.lru.MoveToBack(rec.lruElem)
 	}
-
-	if !rec.MetaDone {
-		rec.MetaDone = true // mark scheduled
-		rec.metaGen++
-		ctx, cancel := context.WithCancel(context.Background())
-		ms.pendingMeta = &metaJob{key: key, path: path, gen: rec.metaGen, target: rec, ctx: ctx, cancel: cancel}
+	if source != (metaSource{}) {
+		rec.source = source
 	}
-	if !rec.PalDone && thumb != nil {
-		rec.PalDone = true // mark scheduled
-		ms.pendingPal = &palJob{key: key, path: path, thumb: thumb, target: rec}
+	if thumb != nil && !rec.thumb.matches(thumb) {
+		ms.cancelPixelsLocked()
+		rec.thumb = metaThumb{}
+		switch img := thumb.(type) {
+		case *image.NRGBA:
+			rec.thumb.nrgba = weak.Make(img)
+		case *image.RGBA:
+			rec.thumb.rgba = weak.Make(img)
+		}
+		rec.Hist = Histogram{}
+		rec.histDone = false
+		rec.Swatches = nil
+		rec.PalDone = false
 	}
 
 	pending := 0
-	if ms.pendingMeta != nil {
+	if request == MetaAll && !rec.MetaDone {
+		rec.MetaDone = true
+		ctx, cancel := context.WithCancel(context.Background())
+		ms.meta = &metaJob{target: rec, ctx: ctx, cancel: cancel}
 		pending++
 	}
-	if ms.pendingPal != nil {
-		pending++
+	if request != MetaCached && thumb != nil {
+		needPalette := request == MetaAll && !rec.PalDone
+		if needPalette {
+			rec.PalDone = true
+		}
+		if ms.pixels == nil && (!rec.histDone || needPalette) {
+			ms.pixels = &pixelJob{target: rec, thumb: thumb}
+			pending++
+		}
 	}
-	toSpawn := 0
-	if pending > 0 && ms.activeWorkers < ms.maxWorkers {
-		toSpawn = min(pending, ms.maxWorkers-ms.activeWorkers)
-		ms.activeWorkers += toSpawn
-	}
-	snap := *rec
+
+	toSpawn := min(pending, ms.maxWorkers-ms.activeWorkers)
+	ms.activeWorkers += toSpawn
+	snap := rec.MetaRecord
 	ms.mu.Unlock()
 
 	for i := 0; i < toSpawn; i++ {
 		go ms.runWorker()
 	}
-
 	return snap
 }
 
@@ -329,14 +391,14 @@ func ReadEXIFContext(ctx context.Context, path string) ImageMeta {
 			m.ModTime = entry.ModTime.Format("2006-01-02 15:04:05")
 		}
 		data, err := archive.ReadEntryHeader(ctx, path, archiveExifHeaderBytes)
-		if err != nil || len(data) == 0 {
+		if err != nil || len(data) == 0 || ctx.Err() != nil {
 			return m
 		}
 		ex, ok = imgmeta.ReadBytes(data)
 		// Only fall back past 256 KiB if the header was truncated and format can store trailing EXIF
 		// (never for JPEG whose headers precede SOS within the first 256 KiB).
 		if !ok && int64(len(data)) >= archiveExifHeaderBytes && ctx.Err() == nil && !isJPEGPrefix(data) {
-			if full, ferr := archive.ReadEntry(ctx, path, archiveExifFallbackMax); ferr == nil && len(full) > len(data) {
+			if full, ferr := archive.ReadEntry(ctx, path, archiveExifFallbackMax); ferr == nil && len(full) > len(data) && ctx.Err() == nil {
 				ex, ok = imgmeta.ReadBytes(full)
 			}
 		}
@@ -346,6 +408,9 @@ func ReadEXIFContext(ctx context.Context, path string) ImageMeta {
 			return m
 		}
 		defer f.Close()
+		if ctx.Err() != nil {
+			return m
+		}
 
 		var fileSize int64
 		if info, err := f.Stat(); err == nil {
@@ -353,9 +418,12 @@ func ReadEXIFContext(ctx context.Context, path string) ImageMeta {
 			fileSize = info.Size()
 		}
 
+		if ctx.Err() != nil {
+			return m
+		}
 		ex, ok = imgmeta.Read(f, fileSize)
 	}
-	if !ok {
+	if !ok || ctx.Err() != nil {
 		return m
 	}
 

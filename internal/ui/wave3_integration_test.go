@@ -286,6 +286,53 @@ func TestWave3IntegrationLosslessJPEGRotateWithStripEXIF(t *testing.T) {
 	}
 }
 
+func TestLowResourceNavigationUsesSettledViewport(t *testing.T) {
+	dir := t.TempDir()
+	small, big := filepath.Join(dir, "1.png"), filepath.Join(dir, "2.jpg")
+	writeTestPNG(t, small, 32, 32, color.RGBA{A: 255})
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, 2600, 2000)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(big, data.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := app.NewState(&fakeHost{})
+	st.Settings.DefaultActual = true
+	st.Settings.LowResourceMode = true
+	st.ApplySettings()
+	view := NewAppUI(st)
+	defer st.Cache.Clear()
+	defer view.thumbStore.Clear()
+	tt := myui.NewTester(view.View, 1280, 800)
+	st.OpenPaths([]string{small, big})
+	if !st.NextImage() {
+		t.Fatal("could not advance")
+	}
+	waitReady(t, st)
+	st.Viewport.Fit()
+	time.Sleep(st.NavigationSettleRemaining())
+	tt.Frame()
+	if _, cur, _ := st.CurrentAsset(); cur == nil || !cur.IsFitProxy() {
+		t.Fatal("returning to Fit should cancel the automatic upgrade")
+	}
+	if !st.PrevImage() || !st.NextImage() {
+		t.Fatal("could not navigate back to the large image")
+	}
+	waitReady(t, st)
+	tt.Frame()
+	time.Sleep(st.NavigationSettleRemaining())
+	tt.Frame()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, cur, _ := st.CurrentAsset(); cur != nil && !cur.IsFitProxy() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("actual-size view did not recover full resolution after settling")
+}
+
 func TestWave3IntegrationFitOnDemandAndAsyncRasterTiles(t *testing.T) {
 	dir := t.TempDir()
 	// >4.5MP static SDR JPEG (2600x2000 = 5.2MP) triggers FitProxy under PrimaryFitOnDemand=true.

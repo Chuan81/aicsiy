@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"aicsiy/internal/archive"
 	"aicsiy/internal/imgmeta"
@@ -898,6 +899,7 @@ func (p *Playlist) openWithContext(ctx context.Context, target string) (string, 
 			p.index = i
 		}
 	}
+	sameSource := p.archivePath == "" && platform.EqualPath(p.dir, dir)
 	p.dir = dir
 	p.archivePath = ""
 	p.archiveEncrypted = false
@@ -905,8 +907,24 @@ func (p *Playlist) openWithContext(ctx context.Context, target string) (string, 
 	p.files = files
 	p.meta = meta
 	p.explicitList = false
+	p.resetDerivedCaches(sameSource)
 	p.gen++
 	return p.files[p.index], nil
+}
+
+func (p *Playlist) resetDerivedCaches(sameSource bool) {
+	p.filterCache = nil
+	p.pathIndex = nil
+	p.pathIndexGen = 0
+	if !sameSource {
+		p.animatedPaths = nil
+		p.dimsMu.Lock()
+		if len(p.dims) > 0 {
+			p.dims = nil
+			p.dimsGen.Add(1)
+		}
+		p.dimsMu.Unlock()
+	}
 }
 
 // OpenSingle primes the playlist with a single known absolute file path immediately (zero directory scan),
@@ -915,7 +933,9 @@ func (p *Playlist) OpenSingle(abs string) {
 	if abs == "" {
 		return
 	}
-	p.dir = filepath.Dir(abs)
+	dir := filepath.Dir(abs)
+	sameSource := p.archivePath == "" && platform.EqualPath(p.dir, dir)
+	p.dir = dir
 	p.archivePath = ""
 	p.archiveEncrypted = false
 	p.archiveSolid = false
@@ -923,6 +943,7 @@ func (p *Playlist) OpenSingle(abs string) {
 	p.meta = nil
 	p.index = 0
 	p.explicitList = false
+	p.resetDerivedCaches(sameSource)
 	p.gen++
 }
 
@@ -931,6 +952,7 @@ func (p *Playlist) Adopt(scanned *Playlist) {
 	if scanned == nil || len(scanned.files) == 0 {
 		return
 	}
+	sameSource := p.archivePath == scanned.archivePath && platform.EqualPath(p.dir, scanned.dir)
 	p.dir = scanned.dir
 	p.archivePath = scanned.archivePath
 	p.archiveEncrypted = scanned.archiveEncrypted
@@ -944,6 +966,7 @@ func (p *Playlist) Adopt(scanned *Playlist) {
 		p.shuffleSeed = scanned.shuffleSeed
 	}
 	p.explicitList = scanned.explicitList
+	p.resetDerivedCaches(sameSource)
 	p.gen++
 }
 
@@ -1235,7 +1258,9 @@ func (p *Playlist) openListWithContext(ctx context.Context, paths []string) stri
 	for i, it := range items {
 		cleaned[i] = it.full
 	}
-	p.dir = filepath.Dir(cleaned[0])
+	dir := filepath.Dir(cleaned[0])
+	sameSource := p.archivePath == "" && platform.EqualPath(p.dir, dir)
+	p.dir = dir
 	p.archivePath = ""
 	p.archiveEncrypted = false
 	p.archiveSolid = false
@@ -1243,6 +1268,7 @@ func (p *Playlist) openListWithContext(ctx context.Context, paths []string) stri
 	p.meta = meta
 	p.index = 0
 	p.explicitList = true
+	p.resetDerivedCaches(sameSource)
 	p.gen++
 	return p.files[0]
 }
@@ -1988,14 +2014,29 @@ func (p *Playlist) FilterWithKind(query string, kind FilterKind) []FilterMatch {
 	out := make([]FilterMatch, 0, capacity)
 
 	if !strings.ContainsAny(q, ": \t><=") {
-		pattern := []rune(q)
-		for i, path := range p.files {
-			if kind != FilterAll && !p.matchesKind(path, kind) {
-				continue
+		if q == "" {
+			if kind == FilterAll {
+				for i, path := range p.files {
+					out = append(out, FilterMatch{Index: i, Path: path, Name: fastDisplayName(path)})
+				}
+			} else {
+				for i, path := range p.files {
+					if !p.matchesKind(path, kind) {
+						continue
+					}
+					out = append(out, FilterMatch{Index: i, Path: path, Name: fastDisplayName(path)})
+				}
 			}
-			name := archive.DisplayName(path)
-			if len(pattern) == 0 || fuzzyMatch(name, pattern) {
-				out = append(out, FilterMatch{Index: i, Path: path, Name: name})
+		} else {
+			pattern := []rune(q)
+			for i, path := range p.files {
+				if kind != FilterAll && !p.matchesKind(path, kind) {
+					continue
+				}
+				name := fastDisplayName(path)
+				if fuzzyMatch(name, pattern) {
+					out = append(out, FilterMatch{Index: i, Path: path, Name: name})
+				}
 			}
 		}
 	} else {
@@ -2037,7 +2078,7 @@ func (p *Playlist) FilterWithKind(query string, kind FilterKind) []FilterMatch {
 					continue
 				}
 			}
-			name := archive.DisplayName(path)
+			name := fastDisplayName(path)
 			matched := true
 			for _, term := range pq.terms {
 				if !fuzzyMatch(name, term) {
@@ -2059,15 +2100,52 @@ func (p *Playlist) FilterWithKind(query string, kind FilterKind) []FilterMatch {
 	return out
 }
 
+// fastDisplayName avoids archive virtual-path parsing on normal filesystem paths.
+func fastDisplayName(path string) string {
+	if strings.IndexByte(path, '|') >= 0 {
+		return archive.DisplayName(path)
+	}
+	for i := len(path) - 1; i >= 0; i-- {
+		if path[i] == '/' || path[i] == '\\' {
+			return path[i+1:]
+		}
+	}
+	return path
+}
+
 func fuzzyMatch(text string, pattern []rune) bool {
+	if len(pattern) == 0 {
+		return true
+	}
 	pi := 0
-	for _, r := range text {
-		if r == pattern[pi] || unicode.ToLower(r) == pattern[pi] {
-			pi++
-			if pi == len(pattern) {
-				return true
+	target := pattern[0]
+	for i := 0; i < len(text); {
+		b := text[i]
+		if b < 0x80 {
+			i++
+			r := rune(b)
+			if target < 0x80 {
+				if b >= 'A' && b <= 'Z' {
+					r = rune(b + ('a' - 'A'))
+				}
+				if r != target {
+					continue
+				}
+			} else if r != target && unicode.ToLower(r) != target {
+				continue
+			}
+		} else {
+			r, size := utf8.DecodeRuneInString(text[i:])
+			i += size
+			if r != target && unicode.ToLower(r) != target {
+				continue
 			}
 		}
+		pi++
+		if pi == len(pattern) {
+			return true
+		}
+		target = pattern[pi]
 	}
 	return false
 }

@@ -260,7 +260,7 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 	tr := a.tr()
 	incContrast := a.effectiveIncreaseContrast()
 
-	// Card 1: App & Window (Language, Opening New Images, Always On Top)
+	// Card 1: App & Window (Language, Opening New Images, Always On Top, Low Resource Mode)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecAppWindow)
 		settingsGroup(c, "set-grp-app-window", incContrast, func() {
@@ -303,6 +303,12 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 			settingsDivider(c)
 			settingsToggleRow(c, "set-pin", tr.SetPinTitle, st.Pinned, func() {
 				a.togglePin(c)
+			})
+			settingsDivider(c)
+			settingsToggleRowSub(c, "set-low-resource-mode", tr.SetLowResourceModeTitle, tr.SetLowResourceModeSub, st.Settings.LowResourceMode, func() {
+				st.Settings.LowResourceMode = !st.Settings.LowResourceMode
+				st.ApplySettings()
+				st.PersistSettings()
 			})
 		})
 	})

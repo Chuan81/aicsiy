@@ -2,6 +2,7 @@ package decoder
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"image"
@@ -593,28 +594,18 @@ func buildClassicTIFFFromBigTIFFPage(data []byte, bo binary.ByteOrder, ifdOff ui
 	return res, nil
 }
 
-// tiffPageCountQuick returns the number of IFD pages in either a classic TIFF or BigTIFF buffer.
-func tiffPageCountQuick(data []byte) int {
-	if bigOffs, _ := listBigTIFFIFDOffsets(data); len(bigOffs) > 0 {
-		return len(bigOffs)
-	}
-	if offs, _ := listTIFFIFDOffsets(data); len(offs) > 0 {
-		return len(offs)
-	}
-	return 1
-}
-
 // decodeTIFFFitProxy decodes a large single-page SDR TIFF/BigTIFF (>4.5MP) directly scaled to
 // <=maxSide for low-memory neighbor prefetch. Multi-page, HDR float, CMYK-ICC, small, and
 // extreme-aspect TIFFs return (nil, nil) so callers use full Decode.
-func decodeTIFFFitProxy(path string, data []byte, fileSize int64, modTime time.Time, maxSide int) (*Asset, error) {
-	if tiffPageCountQuick(data) > 1 {
-		return nil, nil
-	}
+func decodeTIFFFitProxy(ctx context.Context, path string, data []byte, fileSize int64, modTime time.Time, maxSide int, nativeOnly bool) (*Asset, error) {
 	workData := data
 	pageOrient := 1
 	var pageICC []byte
 	if bigOffs, bo := listBigTIFFIFDOffsets(data); len(bigOffs) > 0 {
+		// Repacking BigTIFF would duplicate the source buffer during prefetch.
+		if nativeOnly || len(bigOffs) > 1 {
+			return nil, nil
+		}
 		pageOrient, pageICC = readBigTIFFIFDMetadata(data, bo, bigOffs[0])
 		classic, err := buildClassicTIFFFromBigTIFFPage(data, bo, bigOffs[0])
 		if err != nil {
@@ -622,17 +613,24 @@ func decodeTIFFFitProxy(path string, data []byte, fileSize int64, modTime time.T
 		}
 		workData = classic
 	} else if offs, bo := listTIFFIFDOffsets(data); len(offs) > 0 {
+		if len(offs) > 1 {
+			return nil, nil
+		}
 		pageOrient, pageICC = readTIFFIFDMetadata(data, bo, offs[0])
 	} else {
 		pageOrient = readEXIFOrientation(data)
 		pageICC = radiance.ExtractICC(data)
 	}
-	if radiance.ColorManagementEnabled() && len(pageICC) >= 40 && string(pageICC[16:20]) == "CMYK" {
+	if radiance.ColorManagementEnabled() && isCMYKICC(pageICC) {
 		return nil, nil
 	}
 
 	// Fast Windows native WIC path (IWICBitmapScaler Fant + fused orientation).
-	if nativeRGBA, hasAlpha, channels, origW, origH, oriented := decodeFastNativeFitProxyOriented(workData, FormatTIFF, pageOrient, maxSide); nativeRGBA != nil {
+	nativeRGBA, hasAlpha, channels, origW, origH, oriented := decodeFastNativeFitProxyOriented(ctx, workData, FormatTIFF, pageOrient, maxSide)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if nativeRGBA != nil {
 		colorProf := radiance.ApplyICCBytes(nativeRGBA, pageICC)
 		rgba := nativeRGBA
 		if pageOrient > 1 && !oriented {
@@ -644,6 +642,9 @@ func decodeTIFFFitProxy(path string, data []byte, fileSize int64, modTime time.T
 		return buildFitProxyAsset(path, FormatTIFF, "TIFF", fileSize, modTime, origW, origH, 8, hasAlpha, channels, colorProf, rgba), nil
 	}
 
+	if nativeOnly {
+		return nil, nil
+	}
 	// Pure-Go cross-platform fallback for large single-page SDR TIFF/BigTIFF.
 	cfg, err := tiff.DecodeConfig(bytes.NewReader(workData))
 	if err != nil {
@@ -656,6 +657,9 @@ func decodeTIFFFitProxy(path string, data []byte, fileSize int64, modTime time.T
 	if err != nil || img == nil {
 		return nil, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if _, isHDR := img.(*radiance.Image); isHDR {
 		return nil, nil
 	}
@@ -663,7 +667,7 @@ func decodeTIFFFitProxy(path string, data []byte, fileSize int64, modTime time.T
 		return nil, nil
 	}
 	b := img.Bounds()
-	origW, origH := b.Dx(), b.Dy()
+	origW, origH = b.Dx(), b.Dy()
 	bitDepth, hasAlpha, channels := inspectImageChannels(img, FormatTIFF)
 	scaled := MakePreview(img, maxSide)
 	img = nil
@@ -727,7 +731,7 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 		pageICC = radiance.ExtractICC(data)
 	}
 
-	skipWICForCMYK := radiance.ColorManagementEnabled() && len(pageICC) >= 40 && string(pageICC[16:20]) == "CMYK"
+	skipWICForCMYK := radiance.ColorManagementEnabled() && isCMYKICC(pageICC)
 
 	buildFromWIC := func() *Asset {
 		o := pageOrient

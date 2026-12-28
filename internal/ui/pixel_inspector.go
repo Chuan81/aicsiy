@@ -362,6 +362,35 @@ func (a *AppUI) togglePixelInspector(c *myui.Context) {
 	a.setPixelInspectorActive(c, !a.pixelInsp.active)
 }
 
+// releasePixelInspectorBuffers drops decoded CPU source images and the GPU loupe
+// bitmap on minimize/idle without clearing an active ruler's endpoints.
+func (a *AppUI) releasePixelInspectorBuffers() {
+	pi := &a.pixelInsp
+	pi.mu.Lock()
+	cancel := pi.srcLoadCancel
+	pi.srcLoadCancel = nil
+	pi.srcLoadGen++
+	pi.srcPath = ""
+	pi.srcPage = 0
+	pi.srcImg = nil
+	pi.srcLoading = false
+	pi.srcLoadPath = ""
+	pi.srcLoadPage = 0
+	pi.animCachePath = ""
+	pi.animCacheIdx = -1
+	pi.animCachePos = 0
+	pi.animCacheImg = nil
+	pi.sampleValid = false
+	pi.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	pi.sampleSrc = nil
+	pi.patchValid = false
+	pi.loupeDirty = false
+	a.disposeLoupeBitmap()
+}
+
 func (a *AppUI) clearPixelInspectorSource() {
 	a.pixelInsp.mu.Lock()
 	active := a.pixelInsp.active

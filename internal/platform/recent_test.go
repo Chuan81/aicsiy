@@ -1,9 +1,11 @@
 package platform
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -90,5 +92,39 @@ func TestRecentPersistenceDedupCapPruneAndClear(t *testing.T) {
 	}
 	if after := LoadRecentAt(store); len(after) != 0 {
 		t.Fatalf("expected 0 items after ClearRecentAt, got %d", len(after))
+	}
+}
+
+func TestRecentBatchMergesInDisplayOrder(t *testing.T) {
+	dir := t.TempDir()
+	store := filepath.Join(dir, "recent.json")
+	book := filepath.Join(dir, "book.cbz")
+	image := filepath.Join(dir, "last.png")
+	missing := filepath.Join(dir, "gone.png")
+	for _, path := range []string{book, image} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy, err := json.Marshal([]string{missing, book, dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opened := []RecentItem{
+		{Path: missing},
+		{Path: book + "|002.png", OpenedAt: 5},
+		{Path: image, OpenedAt: 5},
+		{Path: book + "|001.png", OpenedAt: 4},
+	}
+	got, err := RecordRecentBatchAt(store, opened, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []RecentItem{{Path: book, OpenedAt: 5}, {Path: image, OpenedAt: 5}, {Path: dir, IsDir: true}}
+	if !slices.Equal(got, want) || !slices.Equal(LoadRecentAt(store), want) {
+		t.Fatalf("merged history = %+v, want %+v", got, want)
 	}
 }

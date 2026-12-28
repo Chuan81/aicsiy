@@ -664,15 +664,17 @@ func ShortcutAliases() []ShortcutAliasDef {
 	return out
 }
 
-// ShortcutAliasesFor returns all secondary aliases targeting id.
-func ShortcutAliasesFor(id ShortcutID) []ShortcutAliasDef {
-	var out []ShortcutAliasDef
+var shortcutAliasesByID = func() map[ShortcutID][]ShortcutAliasDef {
+	m := make(map[ShortcutID][]ShortcutAliasDef, len(allShortcutAliases))
 	for _, al := range allShortcutAliases {
-		if al.TargetID == id {
-			out = append(out, al)
-		}
+		m[al.TargetID] = append(m[al.TargetID], al)
 	}
-	return out
+	return m
+}()
+
+// ShortcutAliasesFor returns all secondary aliases targeting id (read-only shared slice).
+func ShortcutAliasesFor(id ShortcutID) []ShortcutAliasDef {
+	return shortcutAliasesByID[id]
 }
 
 // AliasShadowedBy reports whether al is currently shadowed by a primary shortcut in an overlapping scope.

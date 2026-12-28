@@ -23,6 +23,64 @@ import (
 	"aicsiy/internal/decoder"
 )
 
+func TestRingCachePreviewMissAndConcurrentPromotion(t *testing.T) {
+	for _, promote := range []bool{false, true} {
+		t.Run(fmt.Sprintf("promote=%t", promote), func(t *testing.T) {
+			var checks, full atomic.Int32
+			started := make(chan struct{})
+			release := make(chan struct{})
+			prefetch := func(ctx context.Context, path string, side int) (*decoder.Asset, error) {
+				close(started)
+				select {
+				case <-ctx.Done():
+				case <-release:
+				}
+				return nil, nil
+			}
+			rc := NewRingCache(1, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
+				if path == "heavy.jxl" {
+					full.Add(1)
+				}
+				return &decoder.Asset{Path: path, Width: 16, Height: 16}, nil
+			}, nil, func(context.Context, string) (*decoder.Asset, error) { return nil, nil })
+			defer rc.Clear()
+			rc.SkipBackground = func(string) bool {
+				checks.Add(1)
+				return false
+			}
+			rc.SyncWindowWithPrefetch([]string{"visible.jpg", "heavy.jxl"}, prefetch)
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("speculative probe did not start")
+			}
+			rc.mu.RLock()
+			done := rc.entries[cachePathKey("heavy.jxl")].done
+			rc.mu.RUnlock()
+			if promote {
+				rc.SyncWindowWithPrefetch([]string{"heavy.jxl"}, prefetch)
+			}
+			close(release)
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("probe never released the worker")
+			}
+			state, asset, err := rc.Get("heavy.jxl")
+			if err != nil || checks.Load() != 1 || rc.InFlightBytes() != 0 {
+				t.Fatalf("err=%v cloud checks=%d reserved=%d", err, checks.Load(), rc.InFlightBytes())
+			}
+			if promote {
+				if state != StateReady || asset == nil || full.Load() != 1 {
+					t.Fatalf("promoted image state=%v full decodes=%d", state, full.Load())
+				}
+			} else if state != StateEmpty || full.Load() != 0 {
+				t.Fatalf("speculative miss state=%v full decodes=%d", state, full.Load())
+			}
+		})
+	}
+}
+
 func TestRingCachePrefetchAndEviction(t *testing.T) {
 	var readyCount atomic.Int32
 	doneCh := make(chan string, 16)
@@ -1489,4 +1547,132 @@ func TestRingCachePrimaryFitOnDemandAndRequestFullRes(t *testing.T) {
 		t.Fatal("FullNeighborMode(true) should auto-upgrade primary p0 to full resolution")
 	}
 	rc.DrainEvicted()
+}
+
+func TestRingCacheLowResSinglePrimaryPreEvictAndTrimIdle(t *testing.T) {
+	// 1. SetLowResourceMode(true) caps concurrent primary decodes to 1 (Normal allows 2).
+	var active, peak atomic.Int32
+	gate := make(chan struct{})
+	rc := NewRingCache(0, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		cur := active.Add(1)
+		for {
+			old := peak.Load()
+			if cur <= old || peak.CompareAndSwap(old, cur) {
+				break
+			}
+		}
+		defer active.Add(-1)
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return &decoder.Asset{Path: path, Width: 1000, Height: 1000}, nil
+	}, nil)
+	rc.SetLowResourceMode(true)
+	rc.SyncWindow([]string{"p1.jpg"})
+	time.Sleep(20 * time.Millisecond)
+	rc.SyncWindow([]string{"p2.jpg"})
+	time.Sleep(40 * time.Millisecond)
+	if p := peak.Load(); p != 1 {
+		close(gate)
+		t.Fatalf("Low Resource primary peak = %d, want 1", p)
+	}
+	close(gate)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, _, _ := rc.Get("p2.jpg"); st == StateReady {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	rc.Clear()
+	rc.mu.RLock()
+	estAfterClear := rc.estBytesAvg
+	rc.mu.RUnlock()
+	if estAfterClear != 0 {
+		t.Fatalf("Clear() left estBytesAvg = %d, want 0", estAfterClear)
+	}
+
+	// 2. TrimToIdle(keep, true) cancels an in-flight upgrade while keeping the ready asset.
+	upStarted := make(chan struct{}, 1)
+	upCanceled := make(chan struct{}, 1)
+	rc2 := NewRingCache(0, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		select {
+		case upStarted <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		select {
+		case upCanceled <- struct{}{}:
+		default:
+		}
+		return nil, ctx.Err()
+	}, nil)
+	rc2.PrimaryFitOnDemand = true
+	dir := t.TempDir()
+	p0 := filepath.Join(dir, "big.jpg")
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 2600, 1800))
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 60}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p0, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rc2.FitProxyMaxSide = func() int { return 1280 }
+	rc2.FitOrFullDecode = decoder.DecodeForDisplay
+	rc2.SyncWindow([]string{p0})
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, ast, _ := rc2.Get(p0); st == StateReady && ast != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	rc2.RequestFullRes(p0)
+	select {
+	case <-upStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upgrade decode did not start")
+	}
+	rc2.TrimToIdle(p0, true)
+	select {
+	case <-upCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("TrimToIdle(true) did not cancel in-flight upgrade")
+	}
+	if st, ast, _ := rc2.Get(p0); st != StateReady || ast == nil {
+		t.Fatalf("TrimToIdle(true) should preserve ready asset, got state=%v ast=%v", st, ast)
+	}
+	rc2.Clear()
+
+	// 3. Inline urgent upgrade + decodeEntry re-check avoids FitOrFullDecode when fullResRequested is set.
+	var fitCalls, fullCalls atomic.Int32
+	rc3 := NewRingCache(0, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		fullCalls.Add(1)
+		return &decoder.Asset{Path: path, Width: 2600, Height: 1800}, nil
+	}, nil)
+	rc3.PrimaryFitOnDemand = true
+	rc3.FitProxyMaxSide = func() int { return 1280 }
+	rc3.PrimaryFitDecode = func(ctx context.Context, path string, maxSide int) (*decoder.Asset, error) {
+		rc3.RequestFullRes(path) // Set fullResRequested right before FitOrFullDecode!
+		return nil, nil
+	}
+	rc3.FitOrFullDecode = func(ctx context.Context, path string, maxSide int) (*decoder.Asset, error) {
+		fitCalls.Add(1)
+		return nil, nil
+	}
+	rc3.SyncWindow([]string{p0})
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, ast, _ := rc3.Get(p0); st == StateReady && ast != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if fitCalls.Load() != 0 || fullCalls.Load() != 1 {
+		t.Fatalf("expected FitOrFullDecode skipped after fullResRequested: fit=%d full=%d", fitCalls.Load(), fullCalls.Load())
+	}
+	rc3.Clear()
 }

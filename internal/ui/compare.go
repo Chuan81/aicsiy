@@ -474,7 +474,7 @@ func (a *AppUI) drawCompareSlotImage(
 		logicalMipShrink := computeLogicalMipShrink(asset.Width, asset.Height, dst, dpi, crop, vp.Rotation90)
 		displayMipShrink := computeDisplayMipShrink(asset, dst, dpi, crop, vp.Rotation90)
 		if fitProxyNeedsFullRes(asset, vp, dst, dpi, crop, false, false) && st.Cache != nil {
-			st.Cache.RequestFullRes(asset.Path)
+			a.requestDisplayPixels(p, asset.Path, false)
 		}
 
 		grader.FloatMode = 0
@@ -1729,7 +1729,7 @@ func (a *AppUI) buildCompareBottomBar(
 					}
 					pillDivider(c, 4)
 					if pillIconBtn(c, "cmp-exit", IconWinClose, iconSize, false, tr.CompareExitTip).Clicked() {
-						st.ExitCompare(true)
+						a.exitCompareCleanup(true)
 					}
 				})
 			})
@@ -1922,7 +1922,7 @@ func (a *AppUI) buildCompareContextMenu(
 
 		// --- Group 3: Exit (read-only: intentionally NO Delete / Trash / Rename entries) ---
 		if ctxMenuItem(c, menu.Item(), IconWinClose, tr.CompareExitShort, "Esc", false, false).Clicked() {
-			st.ExitCompare(true)
+			a.exitCompareCleanup(true)
 		}
 	})
 }

@@ -111,3 +111,32 @@ func TestDirWatcherRecoversFromZeroBaselineMod(t *testing.T) {
 		t.Fatal("failed to detect edit after recovering from zero baseline")
 	}
 }
+
+func TestDirWatcherSetBackgroundPausedResumePoll(t *testing.T) {
+	dir := t.TempDir()
+	pA := filepath.Join(dir, "a.png")
+	if err := os.WriteFile(pA, []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	editedCh := make(chan string, 4)
+	w := NewDirWatcher(nil, func(p string) { editedCh <- p })
+	defer w.Stop()
+
+	w.Track(dir, pA)
+	w.captureBaseline()
+	w.SetBackgroundPaused(true)
+	time.Sleep(30 * time.Millisecond)
+	if err := os.WriteFile(pA, []byte("v2-edited-while-paused"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Resuming must trigger an immediate catch-up poll rather than waiting 30s.
+	w.SetBackgroundPaused(false)
+	select {
+	case got := <-editedCh:
+		if filepath.Base(got) != "a.png" {
+			t.Fatalf("expected catch-up edit for a.png, got %q", got)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("timed out waiting for catch-up edit notification after resuming watcher")
+	}
+}

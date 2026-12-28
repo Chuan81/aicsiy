@@ -19,6 +19,9 @@ import (
 type inspectorSpecCache struct {
 	valid          bool
 	asset          *decoder.Asset
+	status         cache.EntryState
+	comparing      bool
+	inArchive      bool
 	curPath        string
 	outW, outH     int
 	lang           i18n.Lang
@@ -47,6 +50,9 @@ type inspectorSpecCache struct {
 	physicalPath string
 	dir          string
 	copyPathTip  string
+	formatTip    string
+	canEditEXIF  bool
+	canStripMeta bool
 }
 
 var (
@@ -139,6 +145,14 @@ func (a *AppUI) buildDrawer(c *myui.Context, drawerW float32) {
 	a.buildInspectDrawer(c, drawerW)
 }
 
+func (a *AppUI) deferDrawerWork(c *myui.Context) bool {
+	if remaining := a.State.NavigationSettleRemaining(); remaining > 0 {
+		c.After(remaining)
+		return true
+	}
+	return false
+}
+
 func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 	sidePad := drawerSidePadding(drawerW)
 	cellPad := float32(10)
@@ -149,21 +163,14 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 	}
 	st := a.State
 	tr := a.tr()
-	_, asset, _ := st.CurrentAsset()
-	curPath := st.Playlist.Current()
-	if st.Compare.Active {
-		_, asset, _ = st.CompareAsset(st.Compare.Focus)
-		curPath = st.CompareFocusedPath()
+	status, asset, _ := a.activeAsset()
+	curPath := a.activeTargetPath()
+	settling := a.deferDrawerWork(c)
+	request := cache.MetaAll
+	if settling {
+		request = cache.MetaCached
 	}
-
-	var rec cache.MetaRecord
-	if curPath != "" {
-		if asset != nil && asset.Thumb != nil {
-			rec = a.metaStore.Get(curPath, asset.Thumb)
-		} else {
-			rec = a.metaStore.Get(curPath, nil)
-		}
-	}
+	rec := a.metaStore.GetForAsset(curPath, asset, request)
 
 	myui.Scroll(c.Key("inspector-scroll")).
 		Grow(1).Shrink(1).MinHeight(0).FillWidth().
@@ -177,11 +184,11 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					return
 				}
 
+				layout := histogramInspector
 				if drawerW < 268 {
-					a.buildHistogramCardForLayout(c, asset, histogramNarrowInspector)
-				} else {
-					a.buildHistogramCard(c, asset, false)
+					layout = histogramNarrowInspector
 				}
+				a.showAssetHistogram(c, curPath, asset.Thumb, rec.Hist, layout, settling)
 
 				myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
@@ -212,6 +219,9 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 				isHDR := asset.IsHDR()
 				if !sc.valid ||
 					sc.asset != asset ||
+					sc.status != status ||
+					sc.comparing != st.Compare.Active ||
+					sc.inArchive != st.Playlist.IsArchive() ||
 					sc.curPath != curPath ||
 					sc.outW != outW ||
 					sc.outH != outH ||
@@ -226,6 +236,9 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					sc.colorProfile != asset.ColorProfile ||
 					sc.metaColorSpace != rec.Meta.ColorSpace {
 					sc.asset = asset
+					sc.status = status
+					sc.comparing = st.Compare.Active
+					sc.inArchive = st.Playlist.IsArchive()
 					sc.curPath = curPath
 					sc.outW = outW
 					sc.outH = outH
@@ -311,6 +324,12 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 						sc.dir = sc.physicalPath
 					}
 					sc.copyPathTip = tr.CopyPathTip + sc.physicalPath
+					sc.formatTip = tr.CopyFilenameTip
+					if len(asset.Warnings) > 0 {
+						sc.formatTip = strings.Join(asset.Warnings, " · ") + "\n" + tr.CopyFilenameTip
+					}
+					sc.canEditEXIF = a.canEditEXIFUI(curPath, asset)
+					sc.canStripMeta = a.canStripMetadataUI(curPath, asset)
 					sc.valid = true
 				}
 				totalPx := int64(outW) * int64(outH)
@@ -331,13 +350,9 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 				vramFmt := sc.vramFmt
 				sizeStr := sc.sizeStr
 
+				exifExtra, hasExifExtra := a.exifExtraForPath(curPath)
 				myui.Column(c.Key("insp-specs-sec")).FillWidth().Gap(7).Children(func() {
 					inspectorSectionHeading(c, tr.MetadataHeading)
-
-					fmtTip := tr.CopyFilenameTip
-					if len(asset.Warnings) > 0 {
-						fmtTip = strings.Join(asset.Warnings, " · ") + "\n" + tr.CopyFilenameTip
-					}
 
 					// Unified 3×2 grouped specs surface with subtle internal hairlines (zero double-bordered box noise)
 					specsCard := myui.Column(c.Key("insp-specs-grid")).FillWidth()
@@ -361,7 +376,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 
 						// Row 2: Format + Color Space
 						myui.Row(c).FillWidth().AlignItems(myui.Stretch).Children(func() {
-							groupedSpecCell(c, cellPad, "meta-fmt", tr.SpecFormat, asset.FormatLabel, badge, fmtTip, func() {
+							groupedSpecCell(c, cellPad, "meta-fmt", tr.SpecFormat, asset.FormatLabel, badge, sc.formatTip, func() {
 								name := sc.name
 								c.WriteClipboard(name)
 								a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, name))
@@ -411,7 +426,6 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 						techBuf[nTech] = infoRowSpec{tr.SpecSoftware, rec.Meta.Software, false}
 						nTech++
 					}
-					exifExtra, hasExifExtra := a.exifExtraForPath(curPath)
 					artistVal := rec.Meta.Artist
 					if artistVal == "" && hasExifExtra {
 						artistVal = exifExtra.Artist
@@ -485,7 +499,6 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					gearBuf[nGear] = gearRowSpec{label: tr.SpecMetering, val: rec.Meta.MeteringMode}
 					nGear++
 				}
-				exifExtra, hasExifExtra := a.exifExtraForPath(curPath)
 				dateTakenVal := rec.Meta.DateTaken
 				if dateTakenVal == "" && hasExifExtra {
 					dateTakenVal = exifExtra.DateTimeOriginal
@@ -510,16 +523,14 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					gearBuf[nGear] = gearRowSpec{label: tr.SpecGPSAlt, val: fmt.Sprintf("%.1f m", rec.Meta.GPSAlt), mono: true}
 					nGear++
 				}
-				canEditEXIF := a.canEditEXIFUI(curPath, asset)
-				canStripMeta := a.canStripMetadataUI(curPath, asset)
 				hasEXIFBody := rec.Meta.HasEXIF || hasExposure || nGear > 0
-				if hasEXIFBody || canEditEXIF {
+				if hasEXIFBody || sc.canEditEXIF {
 					myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 					myui.Column(c.Key("insp-exif-sec")).FillWidth().Gap(7).Children(func() {
 						myui.Row(c.Key("insp-exif-hdr")).FillWidth().AlignItems(myui.Center).Gap(4).Children(func() {
 							inspectorSectionHeading(c, tr.ExifHeading)
 							myui.Spacer(c)
-							if canEditEXIF {
+							if sc.canEditEXIF {
 								editBtn := myui.Box(c.Key("insp-edit-exif-btn")).
 									Size(22, 22).Center().
 									Radius(RadiusSubControl).
@@ -540,7 +551,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 									a.openEXIFEditModal(curPath)
 								}
 							}
-							if canStripMeta && hasEXIFBody {
+							if sc.canStripMeta && hasEXIFBody {
 								stripBtn := myui.Row(c.Key("insp-strip-meta-btn")).
 									Height(22).Padding(0, 7).Gap(4).AlignItems(myui.Center).
 									Radius(RadiusSubControl).

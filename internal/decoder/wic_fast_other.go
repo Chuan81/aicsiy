@@ -2,7 +2,10 @@
 
 package decoder
 
-import "image"
+import (
+	"context"
+	"image"
+)
 
 func decodeFastNativeRGBA(_ []byte, _ Format) (*image.RGBA, bool, int) {
 	return nil, false, 0
@@ -12,11 +15,11 @@ func decodeFastNativeRGBACapped(_ []byte, _ Format) (*image.RGBA, bool, int, int
 	return nil, false, 0, 0, 0
 }
 
-func decodeFastNativeRGBACappedOriented(_ []byte, _ Format, _ int) (*image.RGBA, bool, int, int, int, bool) {
+func decodeFastNativeRGBACappedOriented(_ context.Context, _ []byte, _ Format, _ int) (*image.RGBA, bool, int, int, int, bool) {
 	return nil, false, 0, 0, 0, false
 }
 
-func decodeFastNativeFitProxyOriented(_ []byte, _ Format, _, _ int) (*image.RGBA, bool, int, int, int, bool) {
+func decodeFastNativeFitProxyOriented(_ context.Context, _ []byte, _ Format, _, _ int) (*image.RGBA, bool, int, int, int, bool) {
 	return nil, false, 0, 0, 0, false
 }
 

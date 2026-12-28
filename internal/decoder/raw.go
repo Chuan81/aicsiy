@@ -48,7 +48,7 @@ func OpenRAWPreview(ctx context.Context, path string) (*Asset, error) {
 	if meta, ok := imgmeta.Read(f, st.Size()); ok {
 		orient = meta.Orientation
 	}
-	return buildRAWAssetWithOrient(path, jpg, orient, st.Size())
+	return buildRAWAssetWithOrient(ctx, path, jpg, orient, st.Size())
 }
 
 func decodeRAW(ctx context.Context, path string, data []byte) (*Asset, error) {
@@ -66,7 +66,7 @@ func decodeRAW(ctx context.Context, path string, data []byte) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
-	return buildRAWAsset(path, jpegBytes, data, int64(len(data)))
+	return buildRAWAsset(ctx, path, jpegBytes, data, int64(len(data)))
 }
 
 func decodeRAWFile(ctx context.Context, path string, fileSize int64) (*Asset, error) {
@@ -88,7 +88,7 @@ func decodeRAWFile(ctx context.Context, path string, fileSize int64) (*Asset, er
 		if err != nil {
 			return nil, err
 		}
-		return buildRAWAsset(path, jpegBytes, data, fileSize)
+		return buildRAWAsset(ctx, path, jpegBytes, data, fileSize)
 	}
 
 	f, err := os.Open(path)
@@ -102,7 +102,7 @@ func decodeRAWFile(ctx context.Context, path string, fileSize int64) (*Asset, er
 		if meta, ok := imgmeta.Read(f, fileSize); ok {
 			rawOrient = meta.Orientation
 		}
-		return buildRAWAssetWithOrient(path, jpegBytes, rawOrient, fileSize)
+		return buildRAWAssetWithOrient(ctx, path, jpegBytes, rawOrient, fileSize)
 	}
 	if fileSize > maxDecodeFileBytes {
 		return nil, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", fileSize>>20, maxDecodeFileBytes>>20)
@@ -116,15 +116,15 @@ func decodeRAWFile(ctx context.Context, path string, fileSize int64) (*Asset, er
 	if err != nil {
 		return nil, err
 	}
-	return buildRAWAsset(path, jpegBytes, data, fileSize)
+	return buildRAWAsset(ctx, path, jpegBytes, data, fileSize)
 }
 
-func buildRAWAsset(path string, jpegBytes, rawData []byte, fileSize int64) (*Asset, error) {
+func buildRAWAsset(ctx context.Context, path string, jpegBytes, rawData []byte, fileSize int64) (*Asset, error) {
 	var rawOrient int
 	if len(rawData) > 0 {
 		rawOrient = readEXIFOrientation(rawData)
 	}
-	return buildRAWAssetWithOrient(path, jpegBytes, rawOrient, fileSize)
+	return buildRAWAssetWithOrient(ctx, path, jpegBytes, rawOrient, fileSize)
 }
 
 func nativeRAWAsset(path string, size int64, img image.Image, data []byte) *Asset {
@@ -165,9 +165,9 @@ func nativeRAWAssetWithGamut(path string, size int64, img image.Image, data []by
 	return a
 }
 
-func buildRAWAssetWithOrient(path string, jpegBytes []byte, fallbackOrient int, fileSize int64) (*Asset, error) {
+func buildRAWAssetWithOrient(ctx context.Context, path string, jpegBytes []byte, fallbackOrient int, fileSize int64) (*Asset, error) {
 	label := rawFormatLabel(path)
-	asset, err := decodeStandardBitmapWithFallbackOrient(path, FormatJPEG, jpegBytes, fileSize, fallbackOrient)
+	asset, err := decodeStandardBitmapWithFallbackOrient(ctx, path, FormatJPEG, jpegBytes, fileSize, fallbackOrient)
 	if err != nil {
 		return nil, fmt.Errorf("decode embedded %s preview: %w", label, err)
 	}
@@ -249,11 +249,18 @@ func DecodeRAWFitProxy(ctx context.Context, path string) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decodeRAWFitProxy(ctx, path, st, false)
+}
+
+func decodeRAWFitProxy(ctx context.Context, path string, st os.FileInfo, fileOnly bool) (*Asset, error) {
 	if st.Size() <= 0 || st.Size() > maxDecodeFileBytes {
 		return nil, nil
 	}
 	rgba, origW, origH, usedGamut, ok := decodeFastRAWFile(ctx, path, true)
 	if !ok || rgba == nil {
+		if err := ctx.Err(); fileOnly || err != nil {
+			return nil, err
+		}
 		data, rerr := os.ReadFile(path)
 		if rerr != nil {
 			return nil, rerr
@@ -263,8 +270,8 @@ func DecodeRAWFitProxy(ctx context.Context, path string) (*Asset, error) {
 		}
 		rgba, origW, origH, usedGamut, ok = decodeFastRAW(ctx, data, true)
 	}
-	if !ok || rgba == nil {
-		return nil, ctx.Err()
+	if err := ctx.Err(); !ok || rgba == nil || err != nil {
+		return nil, err
 	}
 	var colorProf string
 	switch usedGamut {

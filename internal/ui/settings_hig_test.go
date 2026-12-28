@@ -500,7 +500,7 @@ func TestSettingsSixCategoriesAndCleanGrouping(t *testing.T) {
 				{
 					app.SettingsGeneral,
 					tr.CatGeneral,
-					[]string{tr.SetSecAppWindow, tr.SetLangTitle, tr.SetOpenTargetTitle, tr.SetPinTitle, tr.SetSecFileSafety, tr.SetConfirmDelTitle, tr.SetConfirmDelSub},
+					[]string{tr.SetSecAppWindow, tr.SetLangTitle, tr.SetOpenTargetTitle, tr.SetPinTitle, tr.SetLowResourceModeTitle, tr.SetLowResourceModeSub, tr.SetSecFileSafety, tr.SetConfirmDelTitle, tr.SetConfirmDelSub},
 				},
 				{
 					app.SettingsAppearance,
@@ -579,6 +579,45 @@ func TestSettingsSixCategoriesAndCleanGrouping(t *testing.T) {
 				t.Fatalf("expected AlphaGridLight=false after clicking %q", tr.AlphaToneDark)
 			}
 		})
+	}
+}
+
+func TestSettingsLowResourceModePersistenceAndReset(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	t.Cleanup(app.FlushPendingSettings)
+	if err := os.WriteFile(cfgPath, []byte(`{"language":"en"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := app.NewState(&fakeHost{})
+	st.LoadUserSettings(cfgPath, []string{"en-US"})
+	if st.Settings.LowResourceMode {
+		t.Fatal("low resource mode should default to off for legacy settings")
+	}
+	st.SettingsOpen = true
+	uiApp := NewAppUI(st)
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.Advance(180 * time.Millisecond)
+	tt.Frame()
+
+	tr := uiApp.tr()
+	for _, step := range []struct {
+		label string
+		want  bool
+	}{
+		{tr.SetLowResourceModeTitle, true},
+		{tr.SetLowResourceModeTitle, false},
+		{tr.SetLowResourceModeTitle, true},
+		{tr.SetResetDefaults, false},
+	} {
+		if err := tt.Click(step.label); err != nil {
+			t.Fatalf("click %q: %v", step.label, err)
+		}
+		tt.Frame()
+		app.FlushPendingSettings()
+		saved := app.LoadSettings(cfgPath).LowResourceMode
+		if st.Settings.LowResourceMode != step.want || saved != step.want {
+			t.Fatalf("after %q: LowResourceMode=%v, saved=%v, want %v", step.label, st.Settings.LowResourceMode, saved, step.want)
+		}
 	}
 }
 

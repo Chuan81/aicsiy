@@ -1,6 +1,7 @@
 package decoder
 
 import (
+	"encoding/binary"
 	"image"
 	"image/color"
 	"runtime"
@@ -224,44 +225,79 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 					switch ratio {
 					case image.YCbCrSubsampleRatio444:
 						ciBase := (py-sMinY)*s.CStride + (minX - sMinX)
+						yRow := s.Y[yiBase : yiBase+dw]
+						cbRow := s.Cb[ciBase : ciBase+dw]
+						crRow := s.Cr[ciBase : ciBase+dw]
+						_ = drow[dw*4-1]
 						for x := 0; x < dw; x++ {
-							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ciBase+x], s.Cr[ciBase+x])
-							doff := x * 4
-							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+							r, g, bl := fastYCbCrToRGB(yRow[x], cbRow[x], crRow[x])
+							binary.LittleEndian.PutUint32(drow[x*4:], uint32(r)|uint32(g)<<8|uint32(bl)<<16|0xFF000000)
 						}
 					case image.YCbCrSubsampleRatio422:
 						ciRow := (py - sMinY) * s.CStride
 						cxOff := sMinX / 2
-						for x := 0; x < dw; x++ {
+						_ = drow[dw*4-1]
+						x := 0
+						if minX&1 != 0 && dw > 0 {
+							ci := ciRow + minX/2 - cxOff
+							r, g, bl := fastYCbCrToRGB(s.Y[yiBase], s.Cb[ci], s.Cr[ci])
+							binary.LittleEndian.PutUint32(drow[0:], uint32(r)|uint32(g)<<8|uint32(bl)<<16|0xFF000000)
+							x = 1
+						}
+						for ; x+1 < dw; x += 2 {
+							ci := ciRow + (minX+x)/2 - cxOff
+							cb, cr := s.Cb[ci], s.Cr[ci]
+							r0, g0, b0 := fastYCbCrToRGB(s.Y[yiBase+x], cb, cr)
+							r1, g1, b1 := fastYCbCrToRGB(s.Y[yiBase+x+1], cb, cr)
+							p0 := uint32(r0) | uint32(g0)<<8 | uint32(b0)<<16 | 0xFF000000
+							p1 := uint32(r1) | uint32(g1)<<8 | uint32(b1)<<16 | 0xFF000000
+							binary.LittleEndian.PutUint64(drow[x*4:], uint64(p0)|uint64(p1)<<32)
+						}
+						if x < dw {
 							ci := ciRow + (minX+x)/2 - cxOff
 							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
-							doff := x * 4
-							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+							binary.LittleEndian.PutUint32(drow[x*4:], uint32(r)|uint32(g)<<8|uint32(bl)<<16|0xFF000000)
 						}
 					case image.YCbCrSubsampleRatio420:
 						ciRow := (py/2 - sMinY/2) * s.CStride
 						cxOff := sMinX / 2
-						for x := 0; x < dw; x++ {
+						_ = drow[dw*4-1]
+						x := 0
+						if minX&1 != 0 && dw > 0 {
+							ci := ciRow + minX/2 - cxOff
+							r, g, bl := fastYCbCrToRGB(s.Y[yiBase], s.Cb[ci], s.Cr[ci])
+							binary.LittleEndian.PutUint32(drow[0:], uint32(r)|uint32(g)<<8|uint32(bl)<<16|0xFF000000)
+							x = 1
+						}
+						for ; x+1 < dw; x += 2 {
+							ci := ciRow + (minX+x)/2 - cxOff
+							cb, cr := s.Cb[ci], s.Cr[ci]
+							r0, g0, b0 := fastYCbCrToRGB(s.Y[yiBase+x], cb, cr)
+							r1, g1, b1 := fastYCbCrToRGB(s.Y[yiBase+x+1], cb, cr)
+							p0 := uint32(r0) | uint32(g0)<<8 | uint32(b0)<<16 | 0xFF000000
+							p1 := uint32(r1) | uint32(g1)<<8 | uint32(b1)<<16 | 0xFF000000
+							binary.LittleEndian.PutUint64(drow[x*4:], uint64(p0)|uint64(p1)<<32)
+						}
+						if x < dw {
 							ci := ciRow + (minX+x)/2 - cxOff
 							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
-							doff := x * 4
-							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+							binary.LittleEndian.PutUint32(drow[x*4:], uint32(r)|uint32(g)<<8|uint32(bl)<<16|0xFF000000)
 						}
 					case image.YCbCrSubsampleRatio440:
 						ciRow := (py/2 - sMinY/2) * s.CStride
 						cxOff := minX - sMinX
+						_ = drow[dw*4-1]
 						for x := 0; x < dw; x++ {
 							ci := ciRow + cxOff + x
 							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
-							doff := x * 4
-							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+							binary.LittleEndian.PutUint32(drow[x*4:], uint32(r)|uint32(g)<<8|uint32(bl)<<16|0xFF000000)
 						}
 					default:
+						_ = drow[dw*4-1]
 						for x := 0; x < dw; x++ {
 							ci := s.COffset(minX+x, py)
 							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
-							doff := x * 4
-							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+							binary.LittleEndian.PutUint32(drow[x*4:], uint32(r)|uint32(g)<<8|uint32(bl)<<16|0xFF000000)
 						}
 					}
 				}
@@ -703,44 +739,79 @@ func orientToNRGBA(img image.Image, o int) *image.NRGBA {
 					switch ratio {
 					case image.YCbCrSubsampleRatio444:
 						ciBase := (py-sMinY)*s.CStride + (minX - sMinX)
+						yRow := s.Y[yiBase : yiBase+dw]
+						cbRow := s.Cb[ciBase : ciBase+dw]
+						crRow := s.Cr[ciBase : ciBase+dw]
+						_ = drow[dw*4-1]
 						for x := 0; x < dw; x++ {
-							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ciBase+x], s.Cr[ciBase+x])
-							doff := x * 4
-							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+							r, g, bl := fastYCbCrToRGB(yRow[x], cbRow[x], crRow[x])
+							binary.LittleEndian.PutUint32(drow[x*4:], uint32(r)|uint32(g)<<8|uint32(bl)<<16|0xFF000000)
 						}
 					case image.YCbCrSubsampleRatio422:
 						ciRow := (py - sMinY) * s.CStride
 						cxOff := sMinX / 2
-						for x := 0; x < dw; x++ {
+						_ = drow[dw*4-1]
+						x := 0
+						if minX&1 != 0 && dw > 0 {
+							ci := ciRow + minX/2 - cxOff
+							r, g, bl := fastYCbCrToRGB(s.Y[yiBase], s.Cb[ci], s.Cr[ci])
+							binary.LittleEndian.PutUint32(drow[0:], uint32(r)|uint32(g)<<8|uint32(bl)<<16|0xFF000000)
+							x = 1
+						}
+						for ; x+1 < dw; x += 2 {
+							ci := ciRow + (minX+x)/2 - cxOff
+							cb, cr := s.Cb[ci], s.Cr[ci]
+							r0, g0, b0 := fastYCbCrToRGB(s.Y[yiBase+x], cb, cr)
+							r1, g1, b1 := fastYCbCrToRGB(s.Y[yiBase+x+1], cb, cr)
+							p0 := uint32(r0) | uint32(g0)<<8 | uint32(b0)<<16 | 0xFF000000
+							p1 := uint32(r1) | uint32(g1)<<8 | uint32(b1)<<16 | 0xFF000000
+							binary.LittleEndian.PutUint64(drow[x*4:], uint64(p0)|uint64(p1)<<32)
+						}
+						if x < dw {
 							ci := ciRow + (minX+x)/2 - cxOff
 							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
-							doff := x * 4
-							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+							binary.LittleEndian.PutUint32(drow[x*4:], uint32(r)|uint32(g)<<8|uint32(bl)<<16|0xFF000000)
 						}
 					case image.YCbCrSubsampleRatio420:
 						ciRow := (py/2 - sMinY/2) * s.CStride
 						cxOff := sMinX / 2
-						for x := 0; x < dw; x++ {
+						_ = drow[dw*4-1]
+						x := 0
+						if minX&1 != 0 && dw > 0 {
+							ci := ciRow + minX/2 - cxOff
+							r, g, bl := fastYCbCrToRGB(s.Y[yiBase], s.Cb[ci], s.Cr[ci])
+							binary.LittleEndian.PutUint32(drow[0:], uint32(r)|uint32(g)<<8|uint32(bl)<<16|0xFF000000)
+							x = 1
+						}
+						for ; x+1 < dw; x += 2 {
+							ci := ciRow + (minX+x)/2 - cxOff
+							cb, cr := s.Cb[ci], s.Cr[ci]
+							r0, g0, b0 := fastYCbCrToRGB(s.Y[yiBase+x], cb, cr)
+							r1, g1, b1 := fastYCbCrToRGB(s.Y[yiBase+x+1], cb, cr)
+							p0 := uint32(r0) | uint32(g0)<<8 | uint32(b0)<<16 | 0xFF000000
+							p1 := uint32(r1) | uint32(g1)<<8 | uint32(b1)<<16 | 0xFF000000
+							binary.LittleEndian.PutUint64(drow[x*4:], uint64(p0)|uint64(p1)<<32)
+						}
+						if x < dw {
 							ci := ciRow + (minX+x)/2 - cxOff
 							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
-							doff := x * 4
-							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+							binary.LittleEndian.PutUint32(drow[x*4:], uint32(r)|uint32(g)<<8|uint32(bl)<<16|0xFF000000)
 						}
 					case image.YCbCrSubsampleRatio440:
 						ciRow := (py/2 - sMinY/2) * s.CStride
 						cxOff := minX - sMinX
+						_ = drow[dw*4-1]
 						for x := 0; x < dw; x++ {
 							ci := ciRow + cxOff + x
 							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
-							doff := x * 4
-							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+							binary.LittleEndian.PutUint32(drow[x*4:], uint32(r)|uint32(g)<<8|uint32(bl)<<16|0xFF000000)
 						}
 					default:
+						_ = drow[dw*4-1]
 						for x := 0; x < dw; x++ {
 							ci := s.COffset(minX+x, py)
 							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
-							doff := x * 4
-							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+							binary.LittleEndian.PutUint32(drow[x*4:], uint32(r)|uint32(g)<<8|uint32(bl)<<16|0xFF000000)
 						}
 					}
 				}

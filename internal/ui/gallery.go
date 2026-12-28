@@ -18,9 +18,10 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-// galleryPageSize is kept well below ThumbStore capacity (320) so switching pages or scrolling
-// never triggers cache eviction thrashing even on 10,000+ photo directories.
-const galleryPageSize = 120
+const (
+	galleryPageSize    = 120
+	galleryThumbSettle = 48 * time.Millisecond
+)
 
 // galleryDensity selects the Light Table thumbnail size.
 type galleryDensity uint8
@@ -70,6 +71,8 @@ type wave2bUIState struct {
 	batch             batchModalState
 	play              playbackW2BState
 	lastFilterK       app.FilterKind
+	thumbScrollY      float32
+	thumbResumeAt     time.Time
 }
 
 var wave2bStates sync.Map // *AppUI -> *wave2bUIState
@@ -110,12 +113,12 @@ func (a *AppUI) toggleGallery() {
 	st.GalleryOpen = !st.GalleryOpen
 	if st.GalleryOpen {
 		if st.Compare.Active {
-			st.ExitCompare(true)
+			a.exitCompareCleanup(true)
 		}
 		st.SettingsOpen = false
 		st.PaletteOpen = false
 		a.dismissTransientPopovers()
-		a.trimCacheToActive(nil, false)
+		a.wantGalleryEnterTrim.Store(true)
 		idx := max(st.Playlist.Index(), 0)
 		a.gallerySelected = idx
 		a.galleryPage = idx / galleryPageSize
@@ -123,6 +126,7 @@ func (a *AppUI) toggleGallery() {
 		a.galleryScroll = myui.ScrollState{}
 		a.galleryScrollGen++
 		a.galleryScrollNeed = true
+		a.galleryCancelKey.valid = false
 		a.galleryClearSelection()
 		ws := a.w2b()
 		ws.marquee = galleryMarquee{}
@@ -132,6 +136,7 @@ func (a *AppUI) toggleGallery() {
 		ws := a.w2b()
 		ws.filterPopoverOpen = false
 		ws.sortPopoverOpen = false
+		a.onGalleryClosed()
 	}
 }
 
@@ -281,6 +286,7 @@ func (a *AppUI) openGalleryItem(idx int) {
 	}
 	a.galleryClearSelection()
 	st.GalleryOpen = false
+	a.onGalleryClosed()
 	st.JumpTo(idx)
 }
 
@@ -735,7 +741,7 @@ func (a *AppUI) buildTopBarGalleryRight(c *myui.Context, winW float32, tr *i18n.
 // below the 44px unified top bar — zero floating modal box, zero peeking chrome.
 func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 	st := a.State
-	if !st.GalleryOpen || !st.HasImage() {
+	if !st.GalleryOpen || !st.HasImage() || c.WindowHidden() {
 		return
 	}
 	tr := a.tr()
@@ -956,39 +962,9 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 
 			startRow, endRow := galleryVisibleRowWindow(a.galleryScroll.Y, viewH, topPad, rowStride, totalRows)
 
-			if a.thumbStore != nil {
-				dpi := float32(max(st.Viewport.DeviceRatio(), 1))
-				wantSide := int(math.Round(float64(tileW * dpi)))
-				a.thumbStore.SetTargetSide(wantSide)
-				if len(visible) > 0 {
-					ck := &a.galleryCancelKey
-					pGen := st.Playlist.Gen()
-					if !ck.valid || ck.startRow != startRow || ck.endRow != endRow ||
-						ck.page != a.galleryPage || ck.query != a.galleryQuery ||
-						ck.playlistGen != pGen || ck.cols != cols || ck.curPath != curPath {
-						keep := make(map[string]bool, (endRow-startRow)*cols+2)
-						if curPath != "" {
-							keep[platform.PathKey(curPath)] = true
-						}
-						for rowIdx := startRow; rowIdx < endRow; rowIdx++ {
-							r := rowIdx * cols
-							rowEnd := min(r+cols, len(visible))
-							for i := r; i < rowEnd; i++ {
-								keep[platform.PathKey(visible[i].Path)] = true
-							}
-						}
-						a.thumbStore.CancelOutside(keep)
-						ck.valid = true
-						ck.startRow = startRow
-						ck.endRow = endRow
-						ck.page = a.galleryPage
-						ck.query = a.galleryQuery
-						ck.playlistGen = pGen
-						ck.cols = cols
-						ck.curPath = curPath
-					}
-				}
-			}
+			dpi := float32(max(st.Viewport.DeviceRatio(), 1))
+			a.thumbStore.SetTargetSide(int(math.Round(float64(tileW * dpi))))
+			thumbStart, thumbEnd, cacheOnly := a.galleryThumbRows(c, geom, viewH, visible, startRow, endRow)
 
 			scrollBox.Children(func() {
 				content := myui.Column(c.Key("gallery-content")).
@@ -1016,6 +992,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 					for rowIdx := startRow; rowIdx < endRow; rowIdx++ {
 						r := rowIdx * cols
 						rowEnd := min(r+cols, len(visible))
+						showThumb := rowIdx >= thumbStart && rowIdx < thumbEnd
 						myui.Row(c.Key("grow-" + strconv.Itoa(startIdx+r))).FillWidth().Height(cardH).Gap(gap).Shrink(0).Children(func() {
 							for i := r; i < rowEnd; i++ {
 								// Uniform unpadded/borderless flex slots keep flex-basis strictly 0 across
@@ -1024,7 +1001,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 								myui.Box(c.Key("gslot-" + strconv.Itoa(visible[i].Index))).
 									Grow(1).Basis(0).MinWidth(0).FillHeight().
 									Children(func() {
-										a.buildGalleryCard(c, matches, visible[i], startIdx+i, curPath, cardH, thumbH, cardPad, cardGap, cardLabelH)
+										a.buildGalleryCard(c, matches, visible[i], startIdx+i, curPath, cardH, thumbH, cardPad, cardGap, cardLabelH, showThumb, cacheOnly)
 									})
 							}
 							for pad := rowEnd - r; pad < cols; pad++ {
@@ -1102,6 +1079,60 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 	})
 }
 
+// galleryThumbRows keeps layout overscan independent of decode requests. During
+// a fast scroll keep work shared with the new viewport and paint cache hits.
+func (a *AppUI) galleryThumbRows(c *myui.Context, g galleryGeom, viewH float32, page []app.FilterMatch, start, end int) (int, int, bool) {
+	st, ws := a.State, a.w2b()
+	ck := &a.galleryCancelKey
+	curPath := st.Playlist.Current()
+	samePage := ck.valid && ck.page == a.galleryPage && ck.query == a.galleryQuery &&
+		ck.playlistGen == st.Playlist.Gen() && ck.cols == g.cols && ck.curPath == curPath &&
+		ws.lastFilterK == st.Playlist.FilterKind()
+
+	y := max(a.galleryScroll.Y, 0)
+	now := c.Now()
+	if !samePage || a.galleryScrollNeed {
+		ws.thumbResumeAt = time.Time{}
+	} else if math.Abs(float64(y-ws.thumbScrollY)) >= float64(g.rowStride)/4 {
+		ws.thumbResumeAt = now.Add(galleryThumbSettle)
+	}
+	ws.thumbScrollY = y
+	moving := now.Before(ws.thumbResumeAt)
+	if st.Settings.LowResourceMode || moving {
+		for start < end && g.topPad+float32(start)*g.rowStride+g.cardH <= y {
+			start++
+		}
+		for end > start && g.topPad+float32(end-1)*g.rowStride >= y+viewH {
+			end--
+		}
+	}
+
+	lo, hi := min(start*g.cols, len(page)), min(end*g.cols, len(page))
+	if !samePage || ck.startRow != start || ck.endRow != end {
+		keep := make(map[string]bool, hi-lo+1)
+		if curPath != "" && hi > lo && !st.Settings.LowResourceMode {
+			keep[platform.PathKey(curPath)] = true
+		}
+		for _, item := range page[lo:hi] {
+			keep[platform.PathKey(item.Path)] = true
+		}
+		a.thumbStore.CancelOutside(keep)
+		ck.valid = true
+		ck.startRow, ck.endRow = start, end
+		ck.page, ck.query = a.galleryPage, a.galleryQuery
+		ck.playlistGen, ck.cols, ck.curPath = st.Playlist.Gen(), g.cols, curPath
+		ws.lastFilterK = st.Playlist.FilterKind()
+	}
+	if st.Settings.LowResourceMode {
+		// Root tracks the base cap. Only the visible grid can raise it temporarily.
+		a.thumbStore.SetMaxItems(max(thumbCapGalleryLow, hi-lo))
+	}
+	if moving {
+		c.After(ws.thumbResumeAt.Sub(now))
+	}
+	return start, end, moving
+}
+
 // buildGalleryCard renders one Light Table tile with current / focus / multi-select states,
 // Ctrl / Shift click selection and the per-item quick context menu.
 func (a *AppUI) buildGalleryCard(
@@ -1111,6 +1142,7 @@ func (a *AppUI) buildGalleryCard(
 	absPos int,
 	curPath string,
 	cardH, thumbH, cardPad, cardGap, cardLabelH float32,
+	showThumb, cacheOnly bool,
 ) {
 	st := a.State
 	isCurrent := platform.EqualPath(m.Path, curPath)
@@ -1145,8 +1177,14 @@ func (a *AppUI) buildGalleryCard(
 		a.galleryScrollNeed = false
 	}
 
-	bmp := a.thumbStore.Bitmap(m.Path)
-	failed := bmp == nil && a.thumbStore.Failed(m.Path)
+	var bmp *myui.Bitmap
+	failed := false
+	if showThumb && cacheOnly {
+		bmp = a.thumbStore.PeekBitmap(m.Path)
+	} else if showThumb {
+		bmp = a.thumbStore.Bitmap(m.Path)
+		failed = bmp == nil && a.thumbStore.Failed(m.Path)
+	}
 	drawAlphaGrid := false
 	if st.Settings.ShowAlphaGrid && bmp != nil && !formatIsAlwaysOpaque(filepath.Ext(m.Path)) {
 		if hasAlpha, known := a.thumbStore.HasAlpha(m.Path); known {
@@ -1433,6 +1471,7 @@ func (a *AppUI) compareGallerySelection(paths []string) bool {
 	}
 	a.galleryClearSelection()
 	st.GalleryOpen = false
+	a.onGalleryClosed()
 	st.JumpTo(idx)
 	return st.EnterCompareWith(paths[1])
 }
@@ -1469,6 +1508,7 @@ func (a *AppUI) buildItemQuickMenu(c *myui.Context, menu myui.MenuParts, path st
 		if ctxMenuItem(c, menu.Item(), IconCompare, tr.MenuCompareWithCur, "", false, false).Clicked() {
 			a.galleryClearSelection()
 			st.GalleryOpen = false
+			a.onGalleryClosed()
 			st.EnterCompareWith(path)
 		}
 	}

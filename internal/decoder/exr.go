@@ -805,29 +805,41 @@ func upsampleEXRPlane(plane []float32, w, h, minX, minY, xs, ys int) {
 		firstY = ys - rem
 	}
 	if xs > 1 {
-		for y := firstY; y < h; y += ys {
-			row := plane[y*w : (y+1)*w]
-			if firstX >= w {
-				continue
-			}
-			for x := 0; x < firstX; x++ {
-				row[x] = row[firstX]
-			}
-			lastX := firstX
-			for sx := firstX; sx < w; sx += xs {
-				lastX = sx
-				nextX := sx + xs
-				if nextX < w {
-					v0, v1 := row[sx], row[nextX]
-					for k := 1; k < xs; k++ {
-						t := float32(k) / float32(xs)
-						row[sx+k] = v0*(1-t) + v1*t
+		invXS := float32(1) / float32(xs)
+		rowCount := (h - firstY + ys - 1) / ys
+		processRows := func(i0, i1 int) {
+			for ri := i0; ri < i1; ri++ {
+				y := firstY + ri*ys
+				row := plane[y*w : (y+1)*w]
+				if firstX >= w {
+					continue
+				}
+				vFirst := row[firstX]
+				for x := 0; x < firstX; x++ {
+					row[x] = vFirst
+				}
+				lastX := firstX
+				for sx := firstX; sx < w; sx += xs {
+					lastX = sx
+					nextX := sx + xs
+					if nextX < w {
+						v0, v1 := row[sx], row[nextX]
+						for k := 1; k < xs; k++ {
+							t := float32(k) * invXS
+							row[sx+k] = v0*(1-t) + v1*t
+						}
 					}
 				}
+				vLast := row[lastX]
+				for x := lastX + 1; x < w; x++ {
+					row[x] = vLast
+				}
 			}
-			for x := lastX + 1; x < w; x++ {
-				row[x] = row[lastX]
-			}
+		}
+		if rowCount*w >= 262144 {
+			runRowsRange(rowCount, processRows)
+		} else {
+			processRows(0, rowCount)
 		}
 	}
 	// Then interpolate vertically across rows.
@@ -835,18 +847,23 @@ func upsampleEXRPlane(plane []float32, w, h, minX, minY, xs, ys int) {
 		if firstY >= h {
 			return
 		}
+		invYS := float32(1) / float32(ys)
 		for y := 0; y < firstY; y++ {
 			copy(plane[y*w:(y+1)*w], plane[firstY*w:(firstY+1)*w])
 		}
-		lastY := firstY
-		for sy := firstY; sy < h; sy += ys {
-			lastY = sy
-			nextY := sy + ys
-			if nextY < h {
+		bandCount := (h - firstY + ys - 1) / ys
+		lastY := firstY + (bandCount-1)*ys
+		processBands := func(b0, b1 int) {
+			for bi := b0; bi < b1; bi++ {
+				sy := firstY + bi*ys
+				nextY := sy + ys
+				if nextY >= h {
+					continue
+				}
 				r0 := plane[sy*w : (sy+1)*w]
 				r1 := plane[nextY*w : (nextY+1)*w]
 				for k := 1; k < ys; k++ {
-					t := float32(k) / float32(ys)
+					t := float32(k) * invYS
 					inv := 1 - t
 					dst := plane[(sy+k)*w : (sy+k+1)*w]
 					for x := 0; x < w; x++ {
@@ -854,6 +871,11 @@ func upsampleEXRPlane(plane []float32, w, h, minX, minY, xs, ys int) {
 					}
 				}
 			}
+		}
+		if bandCount*ys*w >= 262144 {
+			runRowsRange(bandCount, processBands)
+		} else {
+			processBands(0, bandCount)
 		}
 		for y := lastY + 1; y < h; y++ {
 			copy(plane[y*w:(y+1)*w], plane[lastY*w:(lastY+1)*w])

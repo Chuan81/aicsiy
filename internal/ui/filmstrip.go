@@ -188,7 +188,7 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 					// already actively decoding it (RingCache seeds thumbStore zero-I/O on completion).
 					// Keep RAW files on thumbStore so embedded JPEG previews stay independent of RAW development,
 					// and allow cloud placeholders through so lightweight cloud previews appear while hydrating.
-					deferLocalThumb := primaryLoading
+					deferLocalThumb := primaryLoading || a.thumbForegroundBusy
 					if !deferLocalThumb && cacheState == cache.StateLoading && !app.IsRAWExt(p) {
 						isCloud := a.thumbStore.SkipBackground != nil && a.thumbStore.SkipBackground(p)
 						deferLocalThumb = !isCloud

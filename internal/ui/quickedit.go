@@ -78,6 +78,41 @@ func (a *AppUI) editExtra() *editExtraState {
 	return actual.(*editExtraState)
 }
 
+func (a *AppUI) releaseCustomPresetThumbCaches() {
+	v, ok := editExtraMap.Load(a)
+	if !ok {
+		return
+	}
+	ex := v.(*editExtraState)
+	for id, bmp := range ex.customPresetBmps {
+		if bmp != nil {
+			a.deferDisposeBitmaps(bmp)
+		}
+		delete(ex.customPresetBmps, id)
+	}
+	clear(ex.customPresetStamp)
+	ex.customPresetThumbPath = ""
+	ex.customPresetThumbSrc = nil
+}
+
+func (a *AppUI) releaseEditExtra() {
+	v, ok := editExtraMap.LoadAndDelete(a)
+	if !ok {
+		return
+	}
+	ex := v.(*editExtraState)
+	for id, bmp := range ex.customPresetBmps {
+		if bmp != nil {
+			a.deferDisposeBitmaps(bmp)
+		}
+		delete(ex.customPresetBmps, id)
+	}
+	clear(ex.customPresetStamp)
+	ex.customPresetThumbPath = ""
+	ex.customPresetThumbSrc = nil
+	ex.customPresets = nil
+}
+
 func (a *AppUI) spotHealRadius() float64 {
 	ex := a.editExtra()
 	if ex.spotHealRadius <= 0 {
@@ -2446,10 +2481,10 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 	tr := a.tr()
 
 	var curHist cache.Histogram
-	if a.histCache.valid {
+	if a.histCache.valid && asset != nil && a.histCache.thumb == asset.Thumb && a.histCache.path == a.State.Playlist.Current() {
 		curHist = a.histCache.hist
 	} else if asset != nil {
-		curHist = a.metaStore.Get(a.State.Playlist.Current(), asset.Thumb).Hist
+		curHist = a.metaStore.GetForAsset(a.State.Playlist.Current(), asset, cache.MetaHistogram).Hist
 	}
 
 	var presetBmps *[presetCount]*myui.Bitmap

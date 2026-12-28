@@ -575,6 +575,8 @@ type Strings struct {
 	ToastCompareSyncOff       string
 	ToastCompareSwapped       string
 	SetPinTitle               string
+	SetLowResourceModeTitle   string
+	SetLowResourceModeSub     string
 	SetWinAssocTitle          string
 	BtnRegisterAssoc          string
 	BtnUnregisterAssoc        string
@@ -1618,6 +1620,8 @@ var zhStrings = Strings{
 	ToastCompareSyncOff:       "已切换为独立缩放与平移",
 	ToastCompareSwapped:       "已交换 A / B 图片",
 	SetPinTitle:               "窗口始终置顶",
+	SetLowResourceModeTitle:   "低资源模式",
+	SetLowResourceModeSub:     "缩小预览图以减少内存和 CPU 占用，切图后原图细节可能稍晚显示",
 	SetWinAssocTitle:          "默认打开方式",
 	BtnRegisterAssoc:          "立即注册",
 	BtnUnregisterAssoc:        "取消关联",
@@ -2657,6 +2661,8 @@ var enStrings = Strings{
 	ToastCompareSyncOff:       "Independent zoom & pan enabled",
 	ToastCompareSwapped:       "Swapped images A and B",
 	SetPinTitle:               "Always On Top",
+	SetLowResourceModeTitle:   "Low Resource Mode",
+	SetLowResourceModeSub:     "Smaller previews use less memory and CPU. Full detail may appear a little later.",
 	SetWinAssocTitle:          "Windows Open With",
 	BtnRegisterAssoc:          "Register",
 	BtnUnregisterAssoc:        "Unregister",

@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"time"
 
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
@@ -383,6 +384,7 @@ func (s *State) StepCompareFocused(delta int) bool {
 		return false
 	}
 	s.navDir = step
+	s.recordNavigation(time.Now())
 	s.SetCompareSlotPath(s.Compare.Focus, nextPath)
 	return true
 }
@@ -396,6 +398,11 @@ func (s *State) JumpCompareFocused(idx int) bool {
 	if p == "" {
 		return false
 	}
+	s.navDir = 1
+	if idx < s.Playlist.IndexOf(s.CompareFocusedPath()) {
+		s.navDir = -1
+	}
+	s.recordNavigation(time.Now())
 	s.SetCompareSlotPath(s.Compare.Focus, p)
 	return true
 }

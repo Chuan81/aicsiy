@@ -3,6 +3,7 @@ package decoder
 import (
 	"image"
 	"image/color"
+	"math"
 	"testing"
 )
 
@@ -65,6 +66,67 @@ func TestMakePreviewSizeAndAntialiasing(t *testing.T) {
 	c = MakePreview(ycc, PreviewMaxSide).NRGBAAt(200, 100)
 	if d := int(c.B) - 220; d > 3 || d < -3 || c.A != 255 {
 		t.Fatalf("expected YCbCr preview ~(30,140,220), got %+v", c)
+	}
+}
+
+func TestMakePreviewRGBAParity(t *testing.T) {
+	rect := image.Rect(-5, 7, 30, 32)
+	stride := 4*rect.Dx() + 3 // Unaligned rows, with no padding after the final pixel.
+	src := &image.RGBA{Rect: rect, Stride: stride, Pix: make([]byte, stride*rect.Dy()-3)}
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			var c color.RGBA
+			switch {
+			case x < 0:
+				continue // Fully transparent.
+			case x < 5:
+				c = color.RGBA{255, 255, 255, 255} // All four sums reach 4080 at k=4.
+			case x < 10:
+				c = color.RGBA{uint8(x), uint8(y), uint8(2*x + y), 255}
+			default:
+				c = color.RGBA{uint8(x), uint8(y), uint8(x + y), uint8(2 * (x + y))}
+			}
+			src.SetRGBA(x, y, c)
+		}
+	}
+
+	for _, tc := range []struct{ w, h, k int }{{35, 25, 1}, {20, 14, 2}, {13, 9, 3}, {7, 5, 4}} {
+		got := MakePreview(src, tc.w)
+		if got.Rect != image.Rect(0, 0, tc.w, tc.h) {
+			t.Fatalf("k=%d: got bounds %v", tc.k, got.Rect)
+		}
+		// Compute subpixel centers directly, independent of the row and column offsets.
+		center := func(pos, i, size, out int) int {
+			return (2*(pos*tc.k+i) + 1) * size / (2 * tc.k * out)
+		}
+		for y := range tc.h {
+			for x := range tc.w {
+				var r, g, b, a float64
+				for j := range tc.k {
+					sy := rect.Min.Y + center(y, j, rect.Dy(), tc.h)
+					for i := range tc.k {
+						sx := rect.Min.X + center(x, i, rect.Dx(), tc.w)
+						p := src.RGBAAt(sx, sy)
+						r += float64(p.R)
+						g += float64(p.G)
+						b += float64(p.B)
+						a += float64(p.A)
+					}
+				}
+				var want color.NRGBA
+				if a > 0 {
+					want = color.NRGBA{
+						R: uint8(math.Round(r * 255 / a)),
+						G: uint8(math.Round(g * 255 / a)),
+						B: uint8(math.Round(b * 255 / a)),
+						A: uint8(math.Round(a / float64(tc.k*tc.k))),
+					}
+				}
+				if pixel := got.NRGBAAt(x, y); pixel != want {
+					t.Fatalf("k=%d pixel (%d,%d): got %v, want %v", tc.k, x, y, pixel, want)
+				}
+			}
+		}
 	}
 }
 

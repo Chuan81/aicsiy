@@ -60,6 +60,19 @@ func (s *AdjustUIState) resetTransient() {
 	s.curveDragKnot = -1
 }
 
+func (a *AppUI) releasePresetThumbCaches() {
+	pc := &a.adjustUI.presetCache
+	for i := range pc.bmps {
+		if pc.bmps[i] != nil {
+			a.deferDisposeBitmaps(pc.bmps[i])
+			pc.bmps[i] = nil
+		}
+	}
+	pc.valid = false
+	pc.path = ""
+	pc.thumb = nil
+}
+
 // ensurePresetThumbs lazily builds and caches tiny 96×64 graded GPU bitmaps for all 8 film presets
 // from the current image's thumbnail, reusing GPU textures across image switches (zero churn).
 func (a *AppUI) ensurePresetThumbs(path string, thumb *image.NRGBA) *[presetCount]*myui.Bitmap {

@@ -95,7 +95,7 @@ func developWithWIC(ctx context.Context, path string, data []byte, orient int) (
 				return
 			}
 			out := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
-			if copyWIC24Strips(ctx, frame, out.Pix, int(w), int(h), (int(w)*3+3)&^3, out.Stride, isBGR) {
+			if copyWIC24Strips(ctx, frame, out.Pix, int(w), int(h), out.Stride, isBGR) {
 				result = out
 				alreadyOriented = true
 			}
@@ -156,7 +156,7 @@ func developWithWIC(ctx context.Context, path string, data []byte, orient int) (
 			return
 		}
 		out := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
-		if copyWIC24Strips(ctx, converter, out.Pix, int(w), int(h), (int(w)*3+3)&^3, out.Stride, false) {
+		if copyWIC24Strips(ctx, converter, out.Pix, int(w), int(h), out.Stride, false) {
 			result = out
 			alreadyOriented = true
 		}

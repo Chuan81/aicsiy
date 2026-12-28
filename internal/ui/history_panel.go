@@ -82,6 +82,50 @@ func (a *AppUI) applyEditSnapshot(snap editSnapshot) {
 	}
 }
 
+func (a *AppUI) currentMatchesSnapshot(snap editSnapshot) bool {
+	return snap.recipe.ColorEqualApprox(a.Recipe) &&
+		math.Abs(snap.recipe.StraightenDeg-a.Recipe.StraightenDeg) <= 1e-6 &&
+		math.Abs(snap.recipe.PerspectiveV-a.Recipe.PerspectiveV) <= 1e-6 &&
+		math.Abs(snap.recipe.PerspectiveH-a.Recipe.PerspectiveH) <= 1e-6 &&
+		snap.recipe.FlipH == a.Recipe.FlipH &&
+		snap.recipe.FlipV == a.Recipe.FlipV &&
+		snap.recipe.Crop.EqualApprox(a.Recipe.Crop) &&
+		snap.recipe.EffectiveCropBase().EqualApprox(a.Recipe.EffectiveCropBase()) &&
+		snap.recipe.ResizeW == a.Recipe.ResizeW &&
+		snap.recipe.ResizeH == a.Recipe.ResizeH &&
+		snap.recipe.ResizeNearest == a.Recipe.ResizeNearest &&
+		snap.rotation90 == a.editRotation90 &&
+		editor.AnnotationsEqual(snap.annotations.Items, a.Annotations.Items)
+}
+
+// historyEditCount matches max(len(buildHistoryTimeline())-1, 0) without cloning Recipe/Annotations.
+func (a *AppUI) historyEditCount() int {
+	nUndo := len(a.editUndo)
+	n := nUndo
+	lastIsCur := nUndo > 0 && a.currentMatchesSnapshot(a.editUndo[nUndo-1])
+	if !lastIsCur {
+		n++
+	}
+	prevIdx := -1
+	for i := len(a.editRedo) - 1; i >= 0; i-- {
+		r := a.editRedo[i]
+		dup := false
+		if prevIdx >= 0 {
+			dup = a.snapshotsEqual(a.editRedo[prevIdx], r)
+		} else if lastIsCur {
+			dup = a.snapshotsEqual(a.editUndo[nUndo-1], r)
+		} else {
+			dup = a.currentMatchesSnapshot(r)
+		}
+		if dup {
+			continue
+		}
+		prevIdx = i
+		n++
+	}
+	return max(n-1, 0)
+}
+
 func (a *AppUI) buildHistoryTimeline() (timeline []editSnapshot, activeIdx int) {
 	cur := a.currentEditSnapshot()
 	timeline = make([]editSnapshot, 0, len(a.editUndo)+1+len(a.editRedo))
@@ -395,8 +439,17 @@ func (a *AppUI) buildHistoryPopoverButton(c *myui.Context) {
 	if _, asset, _ := a.State.CurrentAsset(); asset != nil {
 		rawW, rawH = asset.SourceDimensions()
 	}
-	timeline, activeIdx := a.buildHistoryTimeline()
-	editsCount := max(len(timeline)-1, 0)
+	var (
+		timeline    []editSnapshot
+		activeIdx   int
+		editsCount  int
+	)
+	if a.historyPopoverOpen {
+		timeline, activeIdx = a.buildHistoryTimeline()
+		editsCount = max(len(timeline)-1, 0)
+	} else {
+		editsCount = a.historyEditCount()
+	}
 
 	histBtn := myui.Row(c.Key("quickedit-top-history")).
 		Height(28).MinWidth(28).Padding(0, 7).Gap(4).

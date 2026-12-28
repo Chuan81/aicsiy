@@ -3,11 +3,17 @@ package cache
 import (
 	"bytes"
 	"encoding/binary"
+	"image"
+	"image/color"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"aicsiy/internal/decoder"
 )
 
 func buildTestTIFFWithGPSAndAlt() []byte {
@@ -125,4 +131,111 @@ func TestImageMetaRawGPSFieldsAndMapURL(t *testing.T) {
 	if bad := MapURL("google", math.NaN(), 10); bad != "" {
 		t.Fatalf("expected empty URL for NaN coords, got %q", bad)
 	}
+}
+
+func TestMetaStoreHistogramUpgradeAndReplacement(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pages.tif")
+	data := buildTestTIFFWithGPSAndAlt()
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	updates := make(chan struct{}, 8)
+	ms := NewMetaStore(func() { updates <- struct{}{} })
+	asset := &decoder.Asset{FileSize: int64(len(data)), Thumb: image.NewNRGBA(image.Rect(0, 0, 1, 1))}
+	asset.Thumb.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 255})
+	wait := func(ready func(MetaRecord) bool) MetaRecord {
+		t.Helper()
+		timeout := time.After(2 * time.Second)
+		for {
+			rec := ms.GetForAsset(path, asset, MetaCached)
+			if ready(rec) {
+				return rec
+			}
+			select {
+			case <-updates:
+			case <-timeout:
+				t.Fatal("metadata worker did not publish the requested fields")
+			}
+		}
+	}
+	ms.GetForAsset(path, asset, MetaHistogram)
+	base := wait(func(r MetaRecord) bool { return r.Hist.Valid })
+	if base.MetaDone || base.PalDone || base.Hist != ComputeHistogram(asset.Thumb) {
+		t.Fatal("adjustments should request only the exact base histogram")
+	}
+	if rec := ms.GetForAsset(path, asset, MetaAll); rec.Hist != base.Hist {
+		t.Fatal("opening the inspector dropped the existing histogram")
+	}
+	wait(func(r MetaRecord) bool { return r.Meta.HasGPS && len(r.Swatches) != 0 })
+
+	asset.Thumb = image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	asset.Thumb.SetNRGBA(0, 0, color.NRGBA{B: 255, A: 255})
+	if rec := ms.GetForAsset(path, asset, MetaCached); !rec.Meta.HasGPS || rec.Hist.Valid || rec.PalDone || len(rec.Swatches) != 0 {
+		t.Fatal("changing pages should preserve file EXIF and retire the old pixels")
+	}
+	ms.GetForAsset(path, asset, MetaAll)
+	page := wait(func(r MetaRecord) bool { return r.Hist.Valid && len(r.Swatches) != 0 })
+	if page.Hist != ComputeHistogram(asset.Thumb) || !slices.Equal(page.Swatches, ExtractPalette(asset.Thumb, 5)) {
+		t.Fatal("replacement thumbnail did not produce its exact histogram and palette")
+	}
+
+	if err := os.WriteFile(path, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	asset.FileSize = 3
+	if rec := ms.GetForAsset(path, asset, MetaCached); rec.MetaDone || rec.Meta.HasGPS || rec.PalDone || rec.Hist.Valid {
+		t.Fatal("cached lookup retained or scheduled metadata for a changed file")
+	}
+	ms.GetForAsset(path, asset, MetaAll)
+	fresh := wait(func(r MetaRecord) bool { return r.Meta.ModTime != "" && len(r.Swatches) != 0 })
+	if fresh.Meta.HasGPS {
+		t.Fatal("the replaced file inherited the previous GPS coordinates")
+	}
+}
+
+func TestMetaStoreDeferredLookupRetiresQueuedWork(t *testing.T) {
+	ms := NewMetaStore(nil)
+	ms.maxWorkers = 0 // Keep the requests queued until navigation supersedes them.
+	asset := &decoder.Asset{Thumb: image.NewNRGBA(image.Rect(0, 0, 2, 2))}
+	ms.GetForAsset("first.png", asset, MetaAll)
+	first := ms.meta
+	ms.GetForAsset("second.png", asset, MetaCached)
+	if first.ctx.Err() == nil || ms.meta != nil || ms.pixels != nil || len(ms.records) != 1 {
+		t.Fatal("scrubbing should cancel old work and leave cold paths unscheduled")
+	}
+	if rec := ms.GetForAsset("first.png", asset, MetaCached); rec.MetaDone || rec.PalDone {
+		t.Fatal("canceled work must be eligible for a later request")
+	}
+	var missing *image.NRGBA
+	if rec := ms.Get("first.png", missing); rec.PalDone || ms.pixels != nil {
+		t.Fatal("a typed nil thumbnail scheduled pixel analysis")
+	}
+	ms.Clear()
+}
+
+func TestMetaStoreCancelInFlightPreservesCompleted(t *testing.T) {
+	ms := NewMetaStore(nil)
+	ms.maxWorkers = 0
+	asset := &decoder.Asset{Thumb: image.NewNRGBA(image.Rect(0, 0, 2, 2))}
+	ms.GetForAsset("done.png", asset, MetaAll)
+	// Simulate already-completed metadata record for done.png, then request work on next.png.
+	ms.mu.Lock()
+	ms.records[cachePathKey("done.png")].Meta = ImageMeta{Camera: "Cam"}
+	ms.meta = nil
+	ms.pixels = nil
+	ms.mu.Unlock()
+
+	ms.GetForAsset("next.png", asset, MetaAll)
+	pending := ms.meta
+	ms.CancelInFlight()
+	if pending.ctx.Err() == nil || ms.meta != nil || ms.pixels != nil {
+		t.Fatal("CancelInFlight should cancel active EXIF and queued pixel jobs")
+	}
+	if rec := ms.GetForAsset("done.png", asset, MetaCached); rec.Meta.Camera != "Cam" {
+		t.Fatalf("CancelInFlight should keep completed records, got %+v", rec.Meta)
+	}
+	if rec := ms.GetForAsset("next.png", asset, MetaCached); rec.MetaDone || rec.PalDone {
+		t.Fatal("CancelInFlight should clear MetaDone/PalDone on canceled targets")
+	}
+	ms.Clear()
 }

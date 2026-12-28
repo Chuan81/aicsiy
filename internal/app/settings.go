@@ -112,6 +112,7 @@ const (
 type Settings struct {
 	Language           string        `json:"language"`           // "auto", "zh-Hans", "en"
 	AlwaysOnTop        bool          `json:"always_on_top"`      // Persist window Always On Top across restarts
+	LowResourceMode    bool          `json:"low_resource_mode"`  // Reduce resource usage while viewing images
 	ThemeMode          ThemeMode     `json:"theme_mode"`         // 0=Follow System (default), 1=Dark, 2=Light
 	AccentMode         AccentMode    `json:"accent_mode"`        // 0=Follow System (default), 1=Custom
 	AccentColor        string        `json:"accent_color,omitempty"` // Custom #RRGGBB accent color when AccentMode==AccentCustom
@@ -190,6 +191,7 @@ func (s Settings) EffectiveUIScale() float32 {
 func DefaultSettings() Settings {
 	return Settings{
 		Language:            "auto",
+		LowResourceMode:     false,
 		ThemeMode:           ThemeSystem,
 		AccentMode:          AccentSystem,
 		AccentColor:         DefaultAccentHex,

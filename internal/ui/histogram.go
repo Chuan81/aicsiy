@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"time"
 
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
@@ -34,61 +35,106 @@ func (a *AppUI) buildHistogramCardForLayout(c *myui.Context, asset *decoder.Asse
 	if asset == nil {
 		return
 	}
-	var hist cache.Histogram
-	curPath := a.State.Playlist.Current()
-	if a.State.Compare.Active {
-		curPath = a.State.CompareFocusedPath()
+	path := a.activeTargetPath()
+	settling := a.deferDrawerWork(c)
+	var base cache.Histogram
+	if settling {
+		base = a.metaStore.GetForAsset(path, asset, cache.MetaCached).Hist
+	} else if asset.Thumb != nil && !a.Recipe.HasColorEdits() {
+		base = a.metaStore.GetForAsset(path, asset, cache.MetaHistogram).Hist
 	}
-	if curPath != "" {
-		hist = a.metaStore.Get(curPath, asset.Thumb).Hist
-	}
-	if asset.Thumb != nil && a.Recipe.HasColorEdits() {
-		rec := a.Recipe
-		hc := &a.histCache
-		// Harvest any completed off-thread histogram computation onto the UI thread.
-		a.histMu.Lock()
-		if a.histAsync.readyValid &&
-			a.histAsync.readyPath == curPath &&
-			a.histAsync.readyThumb == asset.Thumb {
-			hc.path = a.histAsync.readyPath
-			hc.thumb = a.histAsync.readyThumb
-			hc.recipe = a.histAsync.readyRec
-			hc.hist = a.histAsync.readyHist
-			hc.valid = true
-			a.histAsync.readyValid = false
-			a.histAsync.readyThumb = nil
-		}
-		a.histMu.Unlock()
+	a.showAssetHistogram(c, path, asset.Thumb, base, layout, settling)
+}
 
-		if hc.valid &&
-			hc.path == curPath &&
-			hc.thumb == asset.Thumb &&
-			hc.recipe.ColorEqualApprox(rec) {
-			hist = hc.hist
+// Compare the actual inputs to GradeEvaluator and the vignette pass. Exact
+// curve arrays avoid normalizing and allocating knot slices on every frame.
+func sameHistogramGrade(x, y *editor.Recipe) bool {
+	return x.Exposure == y.Exposure && x.Contrast == y.Contrast &&
+		x.Highlights == y.Highlights && x.Shadows == y.Shadows &&
+		x.Whites == y.Whites && x.Blacks == y.Blacks &&
+		x.Warmth == y.Warmth && x.Tint == y.Tint &&
+		x.Vibrance == y.Vibrance && x.Saturation == y.Saturation &&
+		x.Dehaze == y.Dehaze && x.Vignette == y.Vignette &&
+		x.LUTPath == y.LUTPath && x.LUTIntensity == y.LUTIntensity &&
+		x.CurveMaster == y.CurveMaster && x.CurveR == y.CurveR &&
+		x.CurveG == y.CurveG && x.CurveB == y.CurveB && x.HSL == y.HSL
+}
+
+func (a *AppUI) showAssetHistogram(c *myui.Context, path string, thumb *image.NRGBA, base cache.Histogram, layout histogramLayout, settling bool) {
+	hc := &a.histCache
+	graded := thumb != nil && a.Recipe.HasColorEdits()
+	sameSource := hc.path == path && hc.thumb == thumb
+	exact := graded && hc.valid && sameSource && hc.recipe.HasColorEdits() && sameHistogramGrade(&hc.recipe, &a.Recipe)
+	if !graded || !sameSource || settling && !exact {
+		// The adjustments curve reads this same frame's snapshot, including a
+		// pending base histogram. Never borrow a previous page's pixels.
+		hc.path = path
+		hc.thumb = thumb
+		hc.recipe = editor.Recipe{}
+		hc.hist = base
+	}
+	hc.valid = true
+
+	dragging := !settling && (a.activeSliderDrag != "" || a.adjustUI.curveDragKnot >= 0)
+	lastDrag := &a.histPathCaches[layout].lastDrag
+	if !dragging || !sameSource {
+		*lastDrag = time.Time{}
+	}
+	if a.needsHistogramGrade(path, thumb, graded && !settling && !exact, dragging) {
+		const dragInterval = time.Second / 30
+		now := c.Now()
+		if elapsed := now.Sub(*lastDrag); dragging && elapsed < dragInterval {
+			c.After(dragInterval - elapsed)
+		} else if dragging && a.State.Host != nil && (a.shellExtras() != nil || a.asyncOffloadForce) {
+			*lastDrag = now
+			a.scheduleGradedHistogramAsync(path, thumb, a.Recipe)
 		} else {
-			dragging := a.activeSliderDrag != "" || a.adjustUI.curveDragKnot >= 0
-			canAsync := a.State.Host != nil && (a.shellExtras() != nil || a.asyncOffloadForce)
-			if dragging && canAsync {
-				if hc.valid && hc.path == curPath {
-					hist = hc.hist
-				}
-				a.scheduleGradedHistogramAsync(curPath, asset.Thumb, rec)
-			} else {
-				recCopy := rec
-				hist = computeGradedHistogram(asset.Thumb, recCopy)
-				hc.path = curPath
-				hc.thumb = asset.Thumb
-				hc.recipe = recCopy
-				hc.hist = hist
-				hc.valid = true
+			if dragging {
+				*lastDrag = now
+			}
+			hc.recipe = a.Recipe
+			hc.hist = computeGradedHistogram(thumb, hc.recipe)
+		}
+	}
+
+	// Keep the parade on the same displayed grade and cadence as the histogram.
+	var parade cache.RGBParade
+	if a.histChannel == 5 && thumb != nil {
+		if !settling || a.paradeCache.matches(path, thumb, hc.recipe) {
+			parade = a.cachedRGBParade(path, thumb, hc.recipe)
+		}
+	}
+	a.renderHistogramCard(c, &hc.hist, parade, layout)
+}
+
+// Harvest a completed result before requesting more work. Only a live drag
+// may use an earlier grade as an interim preview.
+func (a *AppUI) needsHistogramGrade(path string, thumb *image.NRGBA, needsGrade, dragging bool) bool {
+	a.histMu.Lock()
+	defer a.histMu.Unlock()
+	job := &a.histAsync
+	if job.readyValid {
+		if needsGrade && job.readyPath == path && job.readyThumb == thumb {
+			match := sameHistogramGrade(&job.readyRec, &a.Recipe)
+			if match || dragging {
+				a.histCache.recipe = job.readyRec
+				a.histCache.hist = job.readyHist
+				needsGrade = !match
 			}
 		}
+		job.readyValid = false
+		job.readyThumb = nil
 	}
-	var parade cache.RGBParade
-	if a.histChannel == 5 && asset.Thumb != nil {
-		parade = a.cachedRGBParade(curPath, asset.Thumb, a.Recipe)
+	if job.pendingThumb != nil {
+		if needsGrade && job.pendingPath == path && job.pendingThumb == thumb && sameHistogramGrade(&job.pendingRec, &a.Recipe) {
+			return false
+		}
+		if !needsGrade || !dragging {
+			job.pendingValid = false
+			job.pendingThumb = nil
+		}
 	}
-	a.renderHistogramCard(c, hist, parade, layout)
+	return needsGrade
 }
 
 type paradeCache struct {
@@ -100,15 +146,20 @@ type paradeCache struct {
 	parade cache.RGBParade
 }
 
+func (pc *paradeCache) matches(path string, thumb *image.NRGBA, rec editor.Recipe) bool {
+	return pc.valid && pc.path == path && pc.thumb == thumb && pc.graded == rec.HasColorEdits() &&
+		(!pc.graded || sameHistogramGrade(&pc.recipe, &rec))
+}
+
 func (a *AppUI) cachedRGBParade(path string, thumb *image.NRGBA, rec editor.Recipe) cache.RGBParade {
 	if thumb == nil {
 		return cache.RGBParade{}
 	}
-	graded := rec.HasColorEdits()
 	pc := &a.paradeCache
-	if pc.valid && pc.path == path && pc.thumb == thumb && pc.graded == graded && (!graded || pc.recipe.ColorEqualApprox(rec)) {
+	if pc.matches(path, thumb, rec) {
 		return pc.parade
 	}
+	graded := rec.HasColorEdits()
 	var p cache.RGBParade
 	if !graded {
 		p = cache.ComputeRGBParade(thumb, 48, 48)
@@ -160,30 +211,35 @@ func (a *AppUI) scheduleGradedHistogramAsync(path string, thumb *image.NRGBA, re
 			p := a.histAsync.pendingPath
 			th := a.histAsync.pendingThumb
 			rc := a.histAsync.pendingRec
+			// Keep the in-flight identity visible to repeated frames. A newer
+			// drag position replaces this slot and sets pendingValid again.
 			a.histAsync.pendingValid = false
-			a.histAsync.pendingThumb = nil
 			a.histMu.Unlock()
 
 			computed := computeGradedHistogram(th, rc)
 
 			a.histMu.Lock()
+			if a.histAsync.pendingValid {
+				a.histMu.Unlock()
+				continue
+			}
+			a.histAsync.computing = false
+			if a.histAsync.pendingThumb == nil {
+				a.histMu.Unlock()
+				return
+			}
+			a.histAsync.pendingThumb = nil
 			a.histAsync.readyPath = p
 			a.histAsync.readyThumb = th
 			a.histAsync.readyRec = rc
 			a.histAsync.readyHist = computed
 			a.histAsync.readyValid = true
-			more := a.histAsync.pendingValid
-			if !more {
-				a.histAsync.computing = false
-			}
 			a.histMu.Unlock()
 
 			if host != nil {
 				host.Update(func() {})
 			}
-			if !more {
-				return
-			}
+			return
 		}
 	}()
 }
@@ -239,6 +295,7 @@ func buildHistogramChannelPaths(bins *[cache.HistBins]float32, x0, yBase, pw, ph
 
 type histPathCache struct {
 	valid     bool
+	lastDrag  time.Time
 	hist      cache.Histogram
 	ch        uint8
 	x0, yBase float32
@@ -362,7 +419,7 @@ func histogramHoverPct(hist cache.Histogram, ch uint8, level int) (cache.Histogr
 	}
 }
 
-func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, parade cache.RGBParade, layout histogramLayout) {
+func (a *AppUI) renderHistogramCard(c *myui.Context, hist *cache.Histogram, parade cache.RGBParade, layout histogramLayout) {
 	tr := a.tr()
 	ch := a.histChannel
 	paradeMode := ch == 5
@@ -525,7 +582,7 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, parad
 			}
 
 			pc := &a.histPathCaches[layout]
-			if !pc.valid || pc.ch != ch || pc.x0 != x0 || pc.yBase != yBase || pc.pw != pw || pc.ph != ph || pc.hist != hist {
+			if !pc.valid || pc.ch != ch || pc.x0 != x0 || pc.yBase != yBase || pc.pw != pw || pc.ph != ph || pc.hist != *hist {
 				pc.bFill, pc.gFill, pc.rFill, pc.lumaFill, pc.capPath = nil, nil, nil, nil, nil
 				switch ch {
 				case 1:
@@ -542,7 +599,7 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, parad
 					pc.rFill, _ = buildHistogramChannelPaths(&hist.R, x0, yBase, pw, ph, false)
 					pc.lumaFill, pc.capPath = buildHistogramChannelPaths(&hist.Luma, x0, yBase, pw, ph, true)
 				}
-				pc.hist = hist
+				pc.hist = *hist
 				pc.ch = ch
 				pc.x0 = x0
 				pc.yBase = yBase
@@ -609,7 +666,7 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, parad
 				lvl := clampInt(a.histHoverLevel, 0, 255)
 				hx := x0 + (float32(lvl)/255.0)*pw
 				p.Line(hx, r.Y+3, hx, yBase, 1.0, ColorAccentCyan.Alpha(0.85))
-				sample, pct := histogramHoverPct(hist, ch, lvl)
+				sample, pct := histogramHoverPct(*hist, ch, lvl)
 				hoverTxt := fmt.Sprintf(tr.HistHoverFmt, sample.Level, pct)
 				span := myui.Span{
 					Text:     hoverTxt,

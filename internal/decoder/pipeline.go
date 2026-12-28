@@ -69,6 +69,10 @@ func checkImageConfigBounds(data []byte) error {
 	if err != nil {
 		return nil // Let the actual decoder report format-specific errors or fallbacks.
 	}
+	return checkDecodeDimensions(cfg)
+}
+
+func checkDecodeDimensions(cfg image.Config) error {
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxDecodeDim || cfg.Height > maxDecodeDim ||
 		uint64(cfg.Width)*uint64(cfg.Height) > maxDecodePixels {
 		return fmt.Errorf("image dimensions %dx%d exceed safe decode limit", cfg.Width, cfg.Height)
@@ -169,7 +173,7 @@ func decodeBytes(ctx context.Context, path string, format Format, data []byte, f
 	case FormatTIFF:
 		return decodeTIFFPage(path, data, fileSize, 0)
 	case FormatPNG, FormatJPEG, FormatWebP, FormatBMP, FormatGIF:
-		return decodeStandardBitmap(path, format, data, fileSize)
+		return decodeStandardBitmapWithFallbackOrient(ctx, path, format, data, fileSize, 0)
 	default:
 		if asset, err := decodeStandardBitmap(path, format, data, fileSize); err == nil {
 			return asset, nil
@@ -221,7 +225,7 @@ func DecodeForDisplay(ctx context.Context, path string, maxSide int) (decoded *A
 				_ = f.Close()
 				if n > 0 && Sniff(head[:n], path) == FormatRAW {
 					if IsRAWFastProxyCandidate(path) {
-						if proxy, perr := DecodeRAWFitProxy(ctx, path); perr != nil || proxy != nil {
+						if proxy, perr := decodeRAWFitProxy(ctx, path, info, false); perr != nil || proxy != nil {
 							return proxy, perr
 						}
 					}
@@ -244,7 +248,7 @@ func DecodeForDisplay(ctx context.Context, path string, maxSide int) (decoded *A
 	}
 
 	format := Sniff(data, path)
-	if proxy, perr := decodeFitProxyBytes(ctx, path, format, data, fileSize, modTime, maxSide); perr != nil || proxy != nil {
+	if proxy, perr := decodeFitProxyBytes(ctx, path, format, data, fileSize, modTime, maxSide, false); perr != nil || proxy != nil {
 		return proxy, perr
 	}
 	if err := ctx.Err(); err != nil {
@@ -254,7 +258,7 @@ func DecodeForDisplay(ctx context.Context, path string, maxSide int) (decoded *A
 }
 
 // peekLocalFileFitProxyEligible checks image dimensions directly from an open local file header
-// (reading only a few KB) so DecodeFitProxy rejects <=4.5MP / <=maxSide images without calling os.ReadFile.
+// so DecodeFitProxy can reject small images before reading the payload.
 func peekLocalFileFitProxyEligible(f *os.File, format Format, maxSide int) bool {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return true
@@ -283,9 +287,29 @@ func peekLocalFileFitProxyEligible(f *os.File, format Format, maxSide int) bool 
 // DecodeFitProxy decodes a large static 8-bit SDR image (>4.5MP) directly scaled to <=maxSide
 // with full EXIF orientation and ICC color management so background neighbor prefetch uses
 // ~10-20 MiB instead of 90-122 MiB while preserving 0ms Fit-mode stepping.
-// Returns (nil, nil) when the image is small, HDR, animated, RAW, multi-page, or unsupported
+// Returns (nil, nil) when the image is small, HDR, animated, multi-page, or unsupported
 // for scaled decode, signaling the caller to fall back to standard Decode.
 func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, error) {
+	return decodeFitProxy(ctx, path, maxSide, false)
+}
+
+// DecodeForPrefetch loads a speculative local neighbor. Large SDR images require
+// native scaling to maxSide. RAW uses the backend's fixed half-size output.
+// Small ordinary SDR rasters can return a full asset. A (nil, nil) result defers
+// decoding to promotion.
+func DecodeForPrefetch(ctx context.Context, path string, maxSide int) (*Asset, error) {
+	asset, err := decodeFitProxy(ctx, path, maxSide, true)
+	if cancelErr := ctx.Err(); cancelErr != nil {
+		asset.Close()
+		return nil, cancelErr
+	}
+	return asset, err
+}
+
+// Bound the encoded buffer as well as the output pixels for speculative reads.
+const maxPrefetchFileBytes = 32 << 20
+
+func decodeFitProxy(ctx context.Context, path string, maxSide int, prefetch bool) (*Asset, error) {
 	if maxSide <= 0 {
 		return nil, nil
 	}
@@ -294,11 +318,17 @@ func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, erro
 	}
 	var (
 		data     []byte
+		cfg      image.Config
+		cfgOK    bool
 		fileSize int64
 		modTime  time.Time
 		err      error
 	)
 	if archive.IsVirtualPath(path) {
+		if prefetch {
+			// Extracting a single neighbor can require expanding a solid archive.
+			return nil, nil
+		}
 		data, err = archive.ReadEntry(ctx, path, maxDecodeFileBytes)
 		if err != nil {
 			return nil, err
@@ -312,51 +342,138 @@ func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, erro
 		modTime = info.ModTime()
 		if isRAWCandidateExt(path) {
 			if IsRAWFastProxyCandidate(path) {
-				return DecodeRAWFitProxy(ctx, path)
+				return decodeRAWFitProxy(ctx, path, info, prefetch)
 			}
 			return nil, nil
-		}
-		if info.Size() > maxDecodeFileBytes {
-			return nil, nil
-		}
-		if f, openErr := os.Open(path); openErr == nil {
-			var head [32]byte
-			n, _ := io.ReadFull(f, head[:])
-			if n > 0 {
-				sniffed := Sniff(head[:n], path)
-				switch sniffed {
-				case FormatJPEG, FormatPNG, FormatWebP, FormatBMP,
-					FormatHEIC, FormatAVIF, FormatJXL, FormatTIFF, FormatPSD:
-					if !peekLocalFileFitProxyEligible(f, sniffed, maxSide) {
-						_ = f.Close()
-						return nil, nil
-					}
-				default:
-					_ = f.Close()
-					return nil, nil
-				}
-			}
-			_ = f.Close()
-		}
-		data, err = os.ReadFile(path)
-		if err != nil {
-			return nil, err
 		}
 		fileSize = info.Size()
+		if fileSize <= 0 || fileSize > maxDecodeFileBytes || (prefetch && fileSize > maxPrefetchFileBytes) {
+			return nil, nil
+		}
+		data, cfg, cfgOK, err = readFitProxyFileWithConfig(ctx, path, fileSize, maxSide, prefetch)
+		if err != nil || data == nil {
+			return nil, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return decodeFitProxyBytes(ctx, path, Sniff(data, path), data, fileSize, modTime, maxSide)
+	return decodeFitProxyBytesWithConfig(ctx, path, Sniff(data, path), data, fileSize, modTime, maxSide, prefetch, cfg, cfgOK)
 }
 
-func decodeFitProxyBytes(ctx context.Context, path string, format Format, data []byte, fileSize int64, modTime time.Time, maxSide int) (*Asset, error) {
+func readFitProxyFile(ctx context.Context, path string, size int64, maxSide int, prefetch bool) ([]byte, error) {
+	data, _, _, err := readFitProxyFileWithConfig(ctx, path, size, maxSide, prefetch)
+	return data, err
+}
+
+func readFitProxyFileWithConfig(ctx context.Context, path string, size int64, maxSide int, prefetch bool) ([]byte, image.Config, bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, image.Config{}, false, err
+	}
+	defer f.Close()
+	var head [128]byte
+	n, err := io.ReadFull(f, head[:min(size, int64(len(head)))])
+	if err != nil {
+		return nil, image.Config{}, false, err
+	}
+	format := Sniff(head[:n], path)
+	switch format {
+	case FormatJPEG, FormatPNG, FormatWebP, FormatBMP:
+		if prefetch {
+			if format == FormatPNG && n > 24 && head[24] > 8 {
+				return nil, image.Config{}, false, nil
+			}
+			return readPrefetchRaster(ctx, f, size, head[:n], format, maxSide)
+		}
+	case FormatHEIC, FormatAVIF:
+	case FormatTIFF:
+		if _, big := isBigTIFF(head[:n]); prefetch && big {
+			return nil, image.Config{}, false, nil
+		}
+	case FormatJXL, FormatPSD:
+		// Even the fit paths materialize full-size float frames or channel planes.
+		if prefetch {
+			return nil, image.Config{}, false, nil
+		}
+	default:
+		return nil, image.Config{}, false, nil
+	}
+	if !prefetch && !peekLocalFileFitProxyEligible(f, format, maxSide) {
+		return nil, image.Config{}, false, nil
+	}
+	data, err := readOpenImage(ctx, f, size)
+	return data, image.Config{}, false, err
+}
+
+func readPrefetchRaster(ctx context.Context, f *os.File, size int64, head []byte, format Format, maxSide int) ([]byte, image.Config, bool, error) {
+	// Let DecodeConfig pull more bytes only if the sniff buffer is too short.
+	// Keep the original prefix so accepted files can continue without a seek.
+	prefix := bytes.NewBuffer(head)
+	more := io.LimitReader(f, min(size, 4<<10)-int64(len(head)))
+	if format == FormatBMP {
+		head = wrapHeaderlessDIB(head)
+	}
+	cfg, _, err := image.DecodeConfig(io.MultiReader(bytes.NewReader(head), io.TeeReader(more, prefix)))
+	cfgOK := err == nil
+	// A short header is inconclusive, and small images can be prefetched at full size.
+	if cfgOK && uint64(cfg.Width)*uint64(cfg.Height) > fitProxyMinPixels {
+		if _, _, ok := fitProxyDims(cfg.Width, cfg.Height, maxSide); !ok {
+			return nil, cfg, true, checkDecodeDimensions(cfg)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, image.Config{}, false, err
+	}
+	data, err := readImageWithPrefix(ctx, f, size, prefix.Bytes())
+	return data, cfg, cfgOK, err
+}
+
+// readOpenImage reuses the handle from a header or thumbnail probe. Callers have
+// already checked the size limit. Stop between chunks when navigation moves on.
+func readOpenImage(ctx context.Context, f *os.File, size int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return readImageWithPrefix(ctx, f, size, nil)
+}
+
+func readImageWithPrefix(ctx context.Context, f *os.File, size int64, prefix []byte) ([]byte, error) {
+	if prefix != nil && int64(len(prefix)) == size {
+		return prefix, nil
+	}
+	data := make([]byte, size)
+	const chunkSize = 1 << 20
+	for pos := copy(data, prefix); pos < len(data); {
+		end := min(pos+chunkSize, len(data))
+		if _, err := io.ReadFull(f, data[pos:end]); err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		pos = end
+	}
+	return data, nil
+}
+
+func decodeFitProxyBytes(ctx context.Context, path string, format Format, data []byte, fileSize int64, modTime time.Time, maxSide int, prefetch bool) (*Asset, error) {
+	return decodeFitProxyBytesWithConfig(ctx, path, format, data, fileSize, modTime, maxSide, prefetch, image.Config{}, false)
+}
+
+func decodeFitProxyBytesWithConfig(ctx context.Context, path string, format Format, data []byte, fileSize int64, modTime time.Time, maxSide int, prefetch bool, cfg image.Config, cfgOK bool) (*Asset, error) {
 	switch format {
 	case FormatHEIC, FormatAVIF, FormatJXL:
-		return decodeNextGenFitProxy(ctx, path, format, data, fileSize, modTime, maxSide)
+		return decodeNextGenFitProxy(ctx, path, format, data, fileSize, modTime, maxSide, prefetch)
 	case FormatTIFF:
-		return decodeTIFFFitProxy(path, data, fileSize, modTime, maxSide)
+		return decodeTIFFFitProxy(ctx, path, data, fileSize, modTime, maxSide, prefetch)
 	case FormatPSD:
+		if prefetch {
+			return nil, nil
+		}
 		return decodePSDFitProxy(ctx, path, data, fileSize, modTime, maxSide)
 	case FormatJPEG, FormatPNG, FormatWebP, FormatBMP:
 	default:
@@ -365,22 +482,29 @@ func decodeFitProxyBytes(ctx context.Context, path string, format Format, data [
 	if format == FormatBMP {
 		data = wrapHeaderlessDIB(data)
 	}
-	cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(data))
+	var cfgErr error
+	if !cfgOK {
+		cfg, _, cfgErr = image.DecodeConfig(bytes.NewReader(data))
+	}
+	small := false
 	if cfgErr == nil {
-		if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxDecodeDim || cfg.Height > maxDecodeDim ||
-			uint64(cfg.Width)*uint64(cfg.Height) > maxDecodePixels {
-			return nil, fmt.Errorf("image dimensions %dx%d exceed safe decode limit", cfg.Width, cfg.Height)
+		if err := checkDecodeDimensions(cfg); err != nil {
+			return nil, err
 		}
-		// Reject <=4.5MP / <=maxSide / extreme-aspect images before scanning ICC/EXIF or opening WIC.
-		if _, _, ok := fitProxyDims(cfg.Width, cfg.Height, maxSide); !ok {
+		// Only a verified small, untiled raster may bypass native scaling.
+		small = prefetch && uint64(cfg.Width)*uint64(cfg.Height) <= fitProxyMinPixels &&
+			max(cfg.Width, cfg.Height) <= GPUSafeMaxDim()
+		if _, _, ok := fitProxyDims(cfg.Width, cfg.Height, maxSide); !ok && !small {
 			return nil, nil
 		}
+	} else if prefetch {
+		return nil, nil
 	}
-	if format == FormatJPEG && isUltraHDRJPEGCandidate(data) {
+	if format == FormatJPEG && (isUltraHDRJPEGCandidate(data) || (prefetch && cfg.ColorModel == color.CMYKModel)) {
 		return nil, nil
 	}
 	if format == FormatPNG {
-		if hasPNGacTL(data) {
+		if prefetch && (len(data) <= 24 || data[24] > 8) {
 			return nil, nil
 		}
 		if _, tr := radiance.PNGColor(data); tr == 16 || tr == 18 {
@@ -388,23 +512,36 @@ func decodeFitProxyBytes(ctx context.Context, path string, format Format, data [
 		}
 	}
 
-	var embeddedICC []byte
-	if format == FormatJPEG || format == FormatPNG || format == FormatWebP {
-		embeddedICC = radiance.ExtractICC(data)
-		if format == FormatJPEG && radiance.ColorManagementEnabled() && len(embeddedICC) >= 40 && string(embeddedICC[16:20]) == "CMYK" {
-			return nil, nil
-		}
-	}
-
-	o := readEXIFOrientation(data)
-	nativeRGBA, hasAlpha, channels, origW, origH, oriented := decodeFastNativeFitProxyOriented(data, format, o, maxSide)
-	if nativeRGBA == nil {
-		if format == FormatJPEG || format == FormatBMP || format == FormatPNG || format == FormatWebP {
-			return decodeRasterFitProxyFallback(ctx, path, format, data, fileSize, modTime, o, maxSide, embeddedICC)
-		}
+	embeddedICC := radiance.ExtractICC(data)
+	if format == FormatJPEG && radiance.ColorManagementEnabled() && isCMYKICC(embeddedICC) {
 		return nil, nil
 	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if small {
+		asset, err := decodeCheckedBitmap(ctx, path, format, data, fileSize, 0, embeddedICC)
+		if asset != nil {
+			asset.SourceModified = modTime
+		}
+		return asset, err
+	}
+	o := readEXIFOrientation(data)
+	nativeRGBA, hasAlpha, channels, origW, origH, oriented := decodeFastNativeFitProxyOriented(ctx, data, format, o, maxSide)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if nativeRGBA == nil {
+		if prefetch || cfgErr != nil {
+			return nil, nil
+		}
+		return decodeRasterFitProxyFallback(ctx, path, format, data, fileSize, modTime, o, maxSide, embeddedICC)
+	}
 	colorProf := applyRGBAImageColorWithICC(nativeRGBA, format, data, embeddedICC)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	rgba := nativeRGBA
 	if o > 1 && !oriented {
 		rgba = orientToRGBA(nativeRGBA, o)
@@ -415,19 +552,9 @@ func decodeFitProxyBytes(ctx context.Context, path string, format Format, data [
 	return buildFitProxyAsset(path, format, string(format), fileSize, modTime, origW, origH, 8, hasAlpha, channels, colorProf, rgba), nil
 }
 
-// decodeRasterFitProxyFallback provides cross-platform FitProxy downscaling on non-Windows
-// hosts (or whenever native WIC strip-scaling is unavailable) for large static SDR JPEG/BMP files.
+// The caller has already checked the configuration and fit eligibility. This
+// fallback allocates the full source image, so it is excluded from prefetch.
 func decodeRasterFitProxyFallback(ctx context.Context, path string, format Format, data []byte, fileSize int64, modTime time.Time, orient, maxSide int, embeddedICC []byte) (*Asset, error) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return nil, nil
-	}
-	if _, _, ok := fitProxyDims(cfg.Width, cfg.Height, maxSide); !ok {
-		return nil, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil || img == nil {
 		return nil, nil
@@ -486,12 +613,12 @@ func buildFitProxyAsset(path string, format Format, label string, fileSize int64
 // DecodeThumbnail decodes a lightweight <=maxSide thumbnail without allocating a full-resolution
 // GPU ui.Bitmap or 512px Preview, using embedded EXIF/RAW thumbnails when valid.
 func DecodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGBA, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	thumb, data, sdrPrimaries, err := decodeThumbnailWithRaw(ctx, path, maxSide)
 	if err != nil || thumb == nil {
 		return thumb, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	var icc []byte
 	if len(data) > 0 {
@@ -924,15 +1051,13 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 			_ = f.Close()
 			return th, iccBuf, sdrPrim, nil
 		}
-		_ = f.Close()
 
-		if err := ctx.Err(); err != nil {
-			return nil, nil, 0, err
-		}
 		if size > maxDecodeFileBytes {
+			_ = f.Close()
 			return nil, nil, 0, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", size>>20, maxDecodeFileBytes>>20)
 		}
-		data, err = os.ReadFile(path)
+		data, err = readOpenImage(ctx, f, size)
+		_ = f.Close()
 		if err != nil {
 			return nil, nil, 0, err
 		}
@@ -1032,6 +1157,9 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 			if fast := decodeThumbFastNative(data, format, maxSide, 0); fast != nil {
 				return fast, data, extractISOBMFFSDRPrimaries(data), nil
 			}
+			if err := ctx.Err(); err != nil {
+				return nil, nil, 0, err
+			}
 		}
 		th, prim, tr, err := decodeNextGenThumb(format, data, maxSide)
 		if err != nil {
@@ -1074,12 +1202,18 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, nil, 0, err
+	}
 	registryMu.RLock()
 	sh := sourceDecoders[format]
 	registryMu.RUnlock()
 	if sh != nil {
 		img, err := sh(ctx, path, data)
 		if err != nil {
+			return nil, nil, 0, err
+		}
+		if err := ctx.Err(); err != nil {
 			return nil, nil, 0, err
 		}
 		return MakePreview(img, maxSide), data, 0, nil
@@ -1093,6 +1227,9 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
+		return nil, nil, 0, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, nil, 0, err
 	}
 	img = applyEXIFOrientation(img, data)
@@ -1371,10 +1508,10 @@ func DecodeSourcePage(ctx context.Context, path string, page int) (image.Image, 
 }
 
 func decodeStandardBitmap(path string, format Format, data []byte, size int64) (*Asset, error) {
-	return decodeStandardBitmapWithFallbackOrient(path, format, data, size, 0)
+	return decodeStandardBitmapWithFallbackOrient(context.Background(), path, format, data, size, 0)
 }
 
-func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []byte, size int64, fallbackOrient int) (*Asset, error) {
+func decodeStandardBitmapWithFallbackOrient(ctx context.Context, path string, format Format, data []byte, size int64, fallbackOrient int) (*Asset, error) {
 	if format == FormatUnknown {
 		format = FormatPNG
 	}
@@ -1389,29 +1526,39 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 	if format == FormatPNG {
 		if prim, tr := radiance.PNGColor(data); tr == 16 || tr == 18 {
 			src, _, err := image.Decode(bytes.NewReader(data))
+			if cancelErr := ctx.Err(); cancelErr != nil {
+				return nil, cancelErr
+			}
 			if err == nil {
 				return AssetFromCICP(path, format, string(format), size, applyEXIFOrientation(src, data), prim, tr), nil
 			}
 		}
 	}
 
-	// Fast Windows native SIMD WIC path for 8-bit SDR JPEG / PNG / WebP (3x-10x faster than scalar Go codecs).
-	// Extract any embedded ICC profile ONCE so CMYK check and RGB ICC color management never scan JPEG/PNG twice.
-	var embeddedICC []byte
-	skipWICForCMYK := false
-	if format == FormatJPEG || format == FormatPNG || format == FormatWebP {
-		embeddedICC = radiance.ExtractICC(data)
-		if format == FormatJPEG && radiance.ColorManagementEnabled() && len(embeddedICC) >= 40 && string(embeddedICC[16:20]) == "CMYK" {
-			skipWICForCMYK = true
-		}
+	return decodeCheckedBitmap(ctx, path, format, data, size, fallbackOrient, radiance.ExtractICC(data))
+}
+
+// Both ordinary display and small prefetch already checked dimensions and HDR.
+// Reuse the same orientation and ICC bytes if the native codec declines the image.
+func decodeCheckedBitmap(ctx context.Context, path string, format Format, data []byte, size int64, fallbackOrient int, embeddedICC []byte) (*Asset, error) {
+	o := readEXIFOrientation(data)
+	if o <= 1 && fallbackOrient > 1 {
+		o = fallbackOrient
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	skipWICForCMYK := format == FormatJPEG && radiance.ColorManagementEnabled() && isCMYKICC(embeddedICC)
 	if !skipWICForCMYK && (format == FormatJPEG || format == FormatPNG || format == FormatWebP || format == FormatBMP) {
-		o := readEXIFOrientation(data)
-		if o <= 1 && fallbackOrient > 1 {
-			o = fallbackOrient
+		nativeRGBA, hasAlpha, channels, origW, origH, oriented := decodeFastNativeRGBACappedOriented(ctx, data, format, o)
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		if nativeRGBA, hasAlpha, channels, origW, origH, oriented := decodeFastNativeRGBACappedOriented(data, format, o); nativeRGBA != nil {
+		if nativeRGBA != nil {
 			colorProf := applyRGBAImageColorWithICC(nativeRGBA, format, data, embeddedICC)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			rgba := nativeRGBA
 			if o > 1 && !oriented {
 				rgba = orientToRGBA(nativeRGBA, o)
@@ -1463,6 +1610,9 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 	// Single-decode pipeline: decode once via Go stdlib/x-image, orient & convert in parallel to
 	// premultiplied *image.RGBA, wrap zero-copy in ui.NewBitmap, and downsample Preview + Thumb in integer math.
 	src, _, err := image.Decode(bytes.NewReader(data))
+	if cancelErr := ctx.Err(); cancelErr != nil {
+		return nil, cancelErr
+	}
 	if err != nil {
 		bmp, berr := ui.DecodeBitmap(data)
 		if berr != nil {
@@ -1483,10 +1633,6 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 	}
 
 	bitDepth, hasAlpha, channels := inspectImageChannels(src, format)
-	o := readEXIFOrientation(data)
-	if o <= 1 && fallbackOrient > 1 {
-		o = fallbackOrient
-	}
 
 	var rgba *image.RGBA
 	var colorProf string
@@ -1502,12 +1648,12 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 	if rgba == nil {
 		if format == FormatWebP {
 			rgba = orientWebPToRGBA(src, o)
-			colorProf = applyRGBAImageColor(rgba, format, data)
+			colorProf = applyRGBAImageColorWithICC(rgba, format, data, embeddedICC)
 		} else if is16BitSDRImage(src) {
-			rgba, colorProf = convert16BitSDRForDisplay(src, format, data, nil, 0, 0, o)
+			rgba, colorProf = convert16BitSDRForDisplay(src, format, data, embeddedICC, 0, 0, o)
 		} else {
 			rgba = orientToRGBA(src, o)
-			colorProf = applyRGBAImageColor(rgba, format, data)
+			colorProf = applyRGBAImageColorWithICC(rgba, format, data, embeddedICC)
 		}
 	}
 	origW, origH := rgba.Rect.Dx(), rgba.Rect.Dy()
@@ -1540,7 +1686,7 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
 	asset.Thumb = MakePreview(asset.Preview, 128)
 	if format == FormatJPEG && isUltraHDRJPEGCandidate(data) {
-		basePrim := inferJPEGPrimaries(radiance.ExtractICC(data))
+		basePrim := inferJPEGPrimaries(embeddedICC)
 		if spec, ok := extractUltraHDRJPEG(data, o, basePrim); ok && spec != nil {
 			if radiance.ColorManagementEnabled() && radiance.EffectiveDisplayICCProfile() == nil && colorProf != "" && basePrim != 1 {
 				spec.BasePrimaries = 1
@@ -1993,12 +2139,8 @@ func buildAssetFromImage(path string, format Format, label string, size int64, i
 	return asset
 }
 
-// applyRGBAImageColor applies embedded ICC, or PNG SDR CICP wide gamut (Display P3 / BT.2020),
+// applyRGBAImageColorWithICC applies embedded ICC, or PNG SDR CICP wide gamut (Display P3 / BT.2020),
 // or untagged sRGB -> active monitor ICC without ever double-transforming pixels.
-func applyRGBAImageColor(rgba *image.RGBA, format Format, data []byte) string {
-	return applyRGBAImageColorWithICC(rgba, format, data, radiance.ExtractICC(data))
-}
-
 func applyRGBAImageColorWithICC(rgba *image.RGBA, format Format, data, icc []byte) string {
 	if len(icc) > 0 {
 		return radiance.ApplyICCBytes(rgba, icc)
@@ -2244,9 +2386,9 @@ func btoi(v bool) int {
 }
 
 func hasEmbeddedCMYKICC(data []byte) bool {
-	if !radiance.ColorManagementEnabled() {
-		return false
-	}
-	icc := radiance.ExtractICC(data)
+	return radiance.ColorManagementEnabled() && isCMYKICC(radiance.ExtractICC(data))
+}
+
+func isCMYKICC(icc []byte) bool {
 	return len(icc) >= 40 && string(icc[16:20]) == "CMYK"
 }

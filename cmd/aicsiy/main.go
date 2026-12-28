@@ -1186,6 +1186,11 @@ func main() {
 	}
 	state := app.NewState(host)
 	host.state = state
+	state.SetMemoryLimitHook(func(limit int64) {
+		if os.Getenv("GOMEMLIMIT") == "" {
+			debug.SetMemoryLimit(limit)
+		}
+	})
 
 	var startupShadersOnce sync.Once
 	ensureStartupShaders := func() {
@@ -1568,6 +1573,8 @@ func main() {
 		if state.Watcher != nil {
 			state.Watcher.Stop()
 		}
+		rootUI.FlushRecent()
+		rootUI.ReleaseResources()
 		app.FlushPendingSettings()
 		runCrashCleanup()
 	})
@@ -1710,9 +1717,29 @@ func main() {
 			moveMu.Unlock()
 		}
 
+		var dispPaused atomic.Bool
 		win.OnFocus(func() {
 			go platform.MarkInstanceActive()
 			scheduleDisplayRefresh(250*time.Millisecond, false)
+		})
+		win.OnMinimize(func() {
+			dispPaused.Store(true)
+			rootUI.SetWindowHidden(true)
+		})
+		win.OnHide(func() {
+			dispPaused.Store(true)
+			rootUI.SetWindowHidden(true)
+		})
+		win.OnRestore(func() {
+			dispPaused.Store(false)
+			rootUI.SetWindowHidden(false)
+			go refreshDisplayColor(false)
+		})
+		win.OnShow(func() {
+			if dispPaused.Swap(false) {
+				rootUI.SetWindowHidden(false)
+				go refreshDisplayColor(false)
+			}
 		})
 		state.ApplyPendingHydration()
 		hwndInit := win.NativeHandle()
@@ -1758,7 +1785,9 @@ func main() {
 				case <-stopCh:
 					return
 				case <-ticker.C:
-					refreshDisplayColor(false)
+					if !dispPaused.Load() {
+						refreshDisplayColor(false)
+					}
 				}
 			}
 		}(dispStop)
@@ -1897,6 +1926,7 @@ func main() {
 			archive.CloseAll()
 			platform.CleanupSensitiveTempFiles()
 			appUI.CleanupEncryptedPrintTemps()
+			rootUI.FlushRecent()
 			app.FlushPendingSettings()
 			runCrashCleanup()
 			code := 143

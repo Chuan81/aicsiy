@@ -3,10 +3,12 @@ package app
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -289,6 +291,91 @@ func TestStatePrefetchWindowSizeAndOffscreenNotifySuppression(t *testing.T) {
 	if !st.shouldNotifyAssetReady(paths[1]) {
 		t.Fatal("expected shouldNotifyAssetReady(neighbor)=true when ShowFilmstrip=true")
 	}
+}
+
+func TestResourceModeNavigationAndPrefetch(t *testing.T) {
+	dir := t.TempDir()
+	paths := make([]string, 6)
+	for i := range paths {
+		paths[i] = filepath.Join(dir, fmt.Sprintf("%d.png", i))
+		writeTestPNG(t, paths[i], 16, 32, color.RGBA{A: 255})
+	}
+	st := NewState(nil)
+	defer st.Cache.Clear()
+	st.Settings.DefaultActual = true
+	st.Settings.LoopNavigation = true
+	st.Settings.ShowFilmstrip = false
+	st.SyncFitProxyHint(1440, 900, 2)
+	waitPage := func(p string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			status, asset, err := st.Cache.Get(p)
+			if status == cache.StateReady && asset != nil {
+				return
+			}
+			if status != cache.StateLoading || time.Now().After(deadline) {
+				t.Fatalf("missing visible page: %s state=%v err=%v", p, status, err)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if !st.OpenPaths(paths) {
+		t.Fatal("failed to open playlist")
+	}
+	waitPage(paths[0])
+	if !st.NextImage() || !st.Cache.FullPrimaryMode() || !st.Cache.FullNeighborMode() {
+		t.Fatal("normal mode should open and single-step at actual size")
+	}
+	now := time.Now()
+	st.recordNavigation(now)
+	st.recordNavigation(now.Add(25 * time.Millisecond))
+	st.syncPrefetch()
+	if st.Cache.FullPrimaryMode() || st.Cache.FullNeighborMode() || st.Cache.Len() != 3 || st.FitProxyMaxSide() != 1280 {
+		t.Fatalf("fast navigation: full=%v neighbors=%v entries=%d side=%d", st.Cache.FullPrimaryMode(), st.Cache.FullNeighborMode(), st.Cache.Len(), st.FitProxyMaxSide())
+	}
+	st.Viewport.Fit()
+	st.syncDecodePolicy()
+	if st.FitProxyMaxSide() != 2880 || st.Cache.FullPrimaryMode() {
+		t.Fatal("Fit should keep its full viewport hint even during a burst")
+	}
+	st.Viewport.FitMode = false
+	st.Viewport.Scale = st.Viewport.ActualScale()
+	past := now.Add(-time.Second)
+	st.navigationUntil.Store(&past)
+	st.syncDecodePolicy()
+	if !st.Cache.FullPrimaryMode() || st.NavigationSettleRemaining() != 0 {
+		t.Fatal("actual-size display should recover after settling")
+	}
+
+	st.Settings.LockZoom = true
+	st.Viewport.Scale = 2
+	st.Settings.LowResourceMode = true
+	st.ApplySettings()
+	if st.Cache.FullNeighborMode() || st.FitProxyMaxSide() != 1920 {
+		t.Fatal("low resource mode should constrain prefetch and preview size immediately")
+	}
+	if !st.PrevImage() || st.Cache.FullPrimaryMode() || st.Viewport.Scale != 2 {
+		t.Fatal("low resource stepping must defer full pixels and retain locked zoom")
+	}
+	if state, _, _ := st.Cache.Get(paths[5]); st.Cache.Len() != 2 || state == cache.StateEmpty {
+		t.Fatalf("expected a single backward neighbor across the loop boundary, got %v entries, last=%v", st.Cache.Len(), state)
+	}
+	st.Settings.LowResourceMode = false
+	st.ApplySettings()
+	if st.NavigationSettleRemaining() != 0 || !st.Cache.FullNeighborMode() || st.FitProxyMaxSide() != 2880 || st.Cache.Len() != 4 {
+		t.Fatal("turning low resource mode off should restore normal prefetch immediately")
+	}
+
+	st.Settings.LowResourceMode = true
+	st.ApplySettings()
+	st.Cache.SetMaxBytes(1)
+	st.SetReadingLayout(ReadingDualRTL)
+	if !st.shouldNotifyAssetReady(paths[1]) || st.shouldNotifyAssetReady(paths[2]) {
+		t.Fatal("the visible second page must be able to wake the viewer")
+	}
+	waitPage(paths[0])
+	waitPage(paths[1])
 }
 
 func TestOpenPathsFastAsyncHydration(t *testing.T) {
@@ -698,5 +785,111 @@ func TestPlaylistRenameRemoveAnimAndDimsAndMalformedSettings(t *testing.T) {
 	got := LoadSettings(badCfg)
 	if got.JPEGQuality != DefaultSettings().JPEGQuality {
 		t.Fatalf("malformed settings JSON leaked partial JPEGQuality=%d, want default %d", got.JPEGQuality, DefaultSettings().JPEGQuality)
+	}
+}
+
+func TestStateLowResourceMemoryHookBackgroundPauseAndFolderReset(t *testing.T) {
+	st := NewState(nil)
+	defer st.Cache.Clear()
+
+	var seenLimits []int64
+	st.SetMemoryLimitHook(func(lim int64) {
+		seenLimits = append(seenLimits, lim)
+	})
+	if len(seenLimits) != 1 || seenLimits[0] != NormalMemoryLimitBytes {
+		t.Fatalf("initial memory limit hook = %v, want [%d]", seenLimits, NormalMemoryLimitBytes)
+	}
+	st.Settings.LowResourceMode = true
+	st.ApplySettings()
+	if len(seenLimits) != 2 || seenLimits[1] != LowResourceMemoryLimitBytes {
+		t.Fatalf("low-resource memory limit hook = %v, want trailing %d", seenLimits, LowResourceMemoryLimitBytes)
+	}
+
+	// Single-step Low-Res delay is 120ms (>100ms flip cadence, <150ms burst delay); Normal single-step is 0.
+	base := time.Now()
+	st.recordNavigation(base)
+	if rem := st.NavigationSettleRemaining(); rem <= 0 || rem > lowResourceSingleSettleDelay+5*time.Millisecond {
+		t.Fatalf("low-res single-step settle = %v, want (0..%v]", rem, lowResourceSingleSettleDelay)
+	}
+	st.recordNavigation(base.Add(50 * time.Millisecond))
+	if rem := st.NavigationSettleRemaining(); rem < 120*time.Millisecond {
+		t.Fatalf("low-res burst settle = %v, want ~150ms burst window", rem)
+	}
+	st.Settings.LowResourceMode = false
+	st.ApplySettings()
+	st.recordNavigation(base.Add(time.Second))
+	if rem := st.NavigationSettleRemaining(); rem != 0 {
+		t.Fatalf("normal single-step settle = %v, want 0", rem)
+	}
+
+	// Background pause/resume toggles cleanly without deadlock.
+	st.SetBackgroundPaused(true)
+	if !st.BackgroundPaused() {
+		t.Fatal("expected BackgroundPaused() == true")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan bool, 1)
+	go func() {
+		done <- st.waitWhileBackgroundPaused(ctx)
+	}()
+	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-done:
+		t.Fatal("waitWhileBackgroundPaused returned while still paused")
+	default:
+	}
+	st.SetBackgroundPaused(false)
+	select {
+	case ok := <-done:
+		if !ok {
+			t.Fatal("waitWhileBackgroundPaused returned false on resume")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waitWhileBackgroundPaused did not wake on resume")
+	}
+	cancel()
+
+	// Switching folders clears stale pageDims and Playlist dims/animatedPaths.
+	dirA, dirB := t.TempDir(), t.TempDir()
+	imgA := filepath.Join(dirA, "a.png")
+	imgB := filepath.Join(dirB, "b.png")
+	if err := os.WriteFile(imgA, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(imgB, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.OpenPath(imgA); err != nil {
+		t.Fatal(err)
+	}
+	st.SetPageDims(imgA, 1000, 800)
+	st.Playlist.SetDimensions(imgA, 1000, 800)
+	st.Playlist.SetAnimated(imgA, true)
+	if err := st.OpenPath(imgB); err != nil {
+		t.Fatal(err)
+	}
+	st.pageDimsMu.RLock()
+	nPageDims := len(st.pageDims)
+	st.pageDimsMu.RUnlock()
+	if nPageDims != 0 || len(st.Playlist.dims) != 0 || len(st.Playlist.animatedPaths) != 0 {
+		t.Fatalf("folder switch leaked derived caches: pageDims=%d dims=%d anim=%d", nPageDims, len(st.Playlist.dims), len(st.Playlist.animatedPaths))
+	}
+}
+
+func TestPlaylistFuzzyMatchASCIIUnicodeParity(t *testing.T) {
+	cases := []struct {
+		text, query string
+		want        bool
+	}{
+		{"IMG_00078_旅行.JPG", "im78旅", true},
+		{"IMG_00078_旅行.JPG", "img_00078", true},
+		{"IMG_00078_旅行.JPG", "行旅", false},
+		{"abc_ÄÖÜ.png", "äö", true},
+		{"photos/2026.webp", "", true},
+	}
+	for _, tc := range cases {
+		if got := fuzzyMatch(tc.text, []rune(strings.ToLower(tc.query))); got != tc.want {
+			t.Errorf("fuzzyMatch(%q, %q) = %v, want %v", tc.text, tc.query, got, tc.want)
+		}
 	}
 }

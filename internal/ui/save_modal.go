@@ -401,7 +401,7 @@ func (a *AppUI) ToggleQuickEdit() {
 		a.requestFinishEditing()
 	} else {
 		if a.State.Compare.Active {
-			a.State.ExitCompare(true)
+			a.exitCompareCleanup(true)
 		}
 		a.State.EnterQuickEdit(false)
 	}

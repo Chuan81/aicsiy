@@ -12,6 +12,7 @@ import (
 const (
 	watchPollActiveInterval = 1200 * time.Millisecond
 	watchPollMaxIdleBackoff = 4800 * time.Millisecond
+	watchPollPausedInterval = 30 * time.Second
 	watchPushDebounce       = 140 * time.Millisecond
 )
 
@@ -38,10 +39,13 @@ type DirWatcher struct {
 	dirSuppressTo time.Time
 
 	trackCh       chan struct{}
+	pauseCh       chan struct{}
+	resumeCh      chan struct{}
 	pushDirCh     chan struct{}
 	pushEditCh    chan string
 	stopCh        chan struct{}
 	stopped       bool
+	paused        bool
 
 	pushWatcher   *platform.DirPushWatcher
 	onDirChanged  func()
@@ -54,6 +58,8 @@ func NewDirWatcher(onDirChanged func(), onFileEdited func(path string)) *DirWatc
 	w := &DirWatcher{
 		suppressed:   make(map[string]time.Time),
 		trackCh:      make(chan struct{}, 1),
+		pauseCh:      make(chan struct{}, 1),
+		resumeCh:     make(chan struct{}, 1),
 		pushDirCh:    make(chan struct{}, 1),
 		pushEditCh:   make(chan string, 4),
 		stopCh:       make(chan struct{}),
@@ -272,6 +278,33 @@ func (w *DirWatcher) handlePushEvent(ev platform.DirChangeEvent) {
 	}
 }
 
+// SetBackgroundPaused relaxes fallback stat polling to 30s (or stops local fallback polls
+// when Windows Shell push notifications are active) while minimized/hidden, and performs an
+// immediate catch-up poll once resumed. Safe from any goroutine.
+func (w *DirWatcher) SetBackgroundPaused(paused bool) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.paused == paused || w.stopped {
+		w.mu.Unlock()
+		return
+	}
+	w.paused = paused
+	w.mu.Unlock()
+	if paused {
+		select {
+		case w.pauseCh <- struct{}{}:
+		default:
+		}
+		return
+	}
+	select {
+	case w.resumeCh <- struct{}{}:
+	default:
+	}
+}
+
 func (w *DirWatcher) loop() {
 	pollDelay := watchPollActiveInterval
 	timer := time.NewTimer(pollDelay)
@@ -300,51 +333,111 @@ func (w *DirWatcher) loop() {
 		}
 	}()
 
-	resetPoll := func(d time.Duration) {
+	stopPoll := func() {
 		if !timer.Stop() {
 			select {
 			case <-timer.C:
 			default:
 			}
 		}
+	}
+	resetPoll := func(d time.Duration) {
+		stopPoll()
 		timer.Reset(d)
+	}
+	pausedDelay := func() (time.Duration, bool) {
+		w.mu.Lock()
+		isLocal := w.isLocalVol && w.pushWatcher != nil
+		w.mu.Unlock()
+		if isLocal {
+			return 0, false
+		}
+		return watchPollPausedInterval, true
 	}
 
 	for {
 		select {
 		case <-w.stopCh:
 			return
-		case <-w.trackCh:
-			w.captureBaseline()
+		case <-w.pauseCh:
+			if d, ok := pausedDelay(); ok {
+				pollDelay = d
+				resetPoll(pollDelay)
+			} else {
+				stopPoll()
+			}
+		case <-w.resumeCh:
+			_ = w.pollOnce()
 			pollDelay = watchPollActiveInterval
 			resetPoll(pollDelay)
+		case <-w.trackCh:
+			w.captureBaseline()
+			w.mu.Lock()
+			isPaused := w.paused
+			w.mu.Unlock()
+			if isPaused {
+				if d, ok := pausedDelay(); ok {
+					pollDelay = d
+					resetPoll(pollDelay)
+				} else {
+					stopPoll()
+				}
+			} else {
+				pollDelay = watchPollActiveInterval
+				resetPoll(pollDelay)
+			}
 		case <-w.pushDirCh:
 			resetPushDebounce()
 		case <-pushDebounceC:
 			pushDebounceC = nil
 			w.handleCoalescedDirPush()
-			pollDelay = watchPollActiveInterval
-			resetPoll(pollDelay)
-		case editedPath := <-w.pushEditCh:
-			if w.verifyAndNotifyFileEdit(editedPath) {
+			w.mu.Lock()
+			isPaused := w.paused
+			w.mu.Unlock()
+			if isPaused {
+				if d, ok := pausedDelay(); ok {
+					pollDelay = d
+					resetPoll(pollDelay)
+				} else {
+					stopPoll()
+				}
+			} else {
 				pollDelay = watchPollActiveInterval
 				resetPoll(pollDelay)
+			}
+		case editedPath := <-w.pushEditCh:
+			if w.verifyAndNotifyFileEdit(editedPath) {
+				w.mu.Lock()
+				isPaused := w.paused
+				w.mu.Unlock()
+				if !isPaused {
+					pollDelay = watchPollActiveInterval
+					resetPoll(pollDelay)
+				}
 			}
 		case <-timer.C:
 			changed := w.pollOnce()
 			w.mu.Lock()
 			isLocal := w.isLocalVol && w.pushWatcher != nil
+			isPaused := w.paused
 			w.mu.Unlock()
-			if changed {
+			if isPaused {
+				if !isLocal {
+					pollDelay = watchPollPausedInterval
+					resetPoll(pollDelay)
+				}
+			} else if changed {
 				pollDelay = watchPollActiveInterval
+				resetPoll(pollDelay)
 			} else if !isLocal {
 				// Adaptive idle backoff for SMB/NAS/remote mounts & non-Windows polling so NAS disks can spin down.
 				pollDelay = min(pollDelay+600*time.Millisecond, watchPollMaxIdleBackoff)
+				resetPoll(pollDelay)
 			} else {
 				// Local Windows volume already has SHChangeNotifyRegister push; relax fallback poll to 2.4s.
 				pollDelay = 2400 * time.Millisecond
+				resetPoll(pollDelay)
 			}
-			resetPoll(pollDelay)
 		}
 	}
 }

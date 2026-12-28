@@ -697,7 +697,7 @@ func fitProxyDims(iw, ih, maxSide int) (dw, dh int, ok bool) {
 // decodeNextGenFitProxy decodes a large static SDR HEIC, AVIF, or JXL (>4.5MP) directly scaled
 // to <=maxSide with full ICC/CICP color management for low-memory neighbor prefetch.
 // Returns (nil, nil) for small, animated, HDR (PQ/HLG/GainMap), or extreme-aspect images.
-func decodeNextGenFitProxy(ctx context.Context, path string, format Format, data []byte, fileSize int64, modTime time.Time, maxSide int) (*Asset, error) {
+func decodeNextGenFitProxy(ctx context.Context, path string, format Format, data []byte, fileSize int64, modTime time.Time, maxSide int, nativeOnly bool) (*Asset, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -725,7 +725,7 @@ func decodeNextGenFitProxy(ctx context.Context, path string, format Format, data
 			return nil, err
 		}
 		// Fast Windows native WIC strip-downsampled path for 8-bit SDR HEIC/AVIF.
-		if nativeRGBA, hasAlpha, channels, origW, origH, _ := decodeFastNativeFitProxyOriented(data, format, 1, maxSide); nativeRGBA != nil {
+		if nativeRGBA, hasAlpha, channels, origW, origH, _ := decodeFastNativeFitProxyOriented(ctx, data, format, 1, maxSide); nativeRGBA != nil {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -738,6 +738,10 @@ func decodeNextGenFitProxy(ctx context.Context, path string, format Format, data
 				colorProf = radiance.ApplyICCBytes(nativeRGBA, nil)
 			}
 			return buildFitProxyAsset(path, format, string(format), fileSize, modTime, origW, origH, 8, hasAlpha, channels, colorProf, nativeRGBA), nil
+		}
+
+		if err := ctx.Err(); nativeOnly || err != nil {
+			return nil, err
 		}
 
 		// Pure-Go cross-platform / >8-bit SDR path:
@@ -822,7 +826,7 @@ func decodeNextGenFitProxy(ctx context.Context, path string, format Format, data
 		return buildFitProxyAsset(path, format, string(format), fileSize, modTime, origW, origH, bitDepth, hasAlpha, channels, colorProf, rgba), nil
 
 	case FormatJXL:
-		if !isJXLStaticDefaultHeader(data) {
+		if nativeOnly || !isJXLStaticDefaultHeader(data) {
 			return nil, nil
 		}
 		cfg, err := jxl.DecodeConfig(bytes.NewReader(data))

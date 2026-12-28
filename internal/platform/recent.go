@@ -70,24 +70,32 @@ func RecordRecentAt(storePath, target string) ([]RecentItem, error) {
 		return nil, err
 	}
 
-	recentMu.Lock()
-	defer recentMu.Unlock()
-
-	existing := readAndCleanRecentLocked(storePath)
-	out := make([]RecentItem, 0, min(len(existing)+1, MaxRecentItems))
-	out = append(out, RecentItem{
+	return saveRecentAt(storePath, []RecentItem{{
 		Path:     abs,
 		IsDir:    info.IsDir(),
 		OpenedAt: time.Now().Unix(),
-	})
-	for _, item := range existing {
-		if EqualPath(item.Path, abs) {
-			continue
-		}
-		out = append(out, item)
-		if len(out) >= MaxRecentItems {
-			break
-		}
+	}}, false)
+}
+
+// RecordRecentBatchAt promotes a newest-first batch in one atomic write.
+// When reset is set, only opens after the clear are eligible for the new list.
+func RecordRecentBatchAt(storePath string, opened []RecentItem, reset bool) ([]RecentItem, error) {
+	if storePath == "" {
+		return nil, nil
+	}
+	items := appendRecent(nil, opened, true)
+	if len(items) == 0 && !reset {
+		return LoadRecentAt(storePath), nil
+	}
+	return saveRecentAt(storePath, items, reset)
+}
+
+func saveRecentAt(storePath string, out []RecentItem, reset bool) ([]RecentItem, error) {
+	recentMu.Lock()
+	defer recentMu.Unlock()
+
+	if !reset && len(out) < MaxRecentItems {
+		out = appendRecent(out, readRecentLocked(storePath), true)
 	}
 	if err := writeRecentAtomicLocked(storePath, out); err != nil {
 		return nil, err
@@ -134,12 +142,8 @@ func ClearRecent() error {
 
 // ClearRecentAt empties the persisted recent list at storePath atomically.
 func ClearRecentAt(storePath string) error {
-	if storePath == "" {
-		return nil
-	}
-	recentMu.Lock()
-	defer recentMu.Unlock()
-	return writeRecentAtomicLocked(storePath, []RecentItem{})
+	_, err := RecordRecentBatchAt(storePath, nil, true)
+	return err
 }
 
 func normalizeRecentTarget(raw string) string {
@@ -158,6 +162,10 @@ func normalizeRecentTarget(raw string) string {
 }
 
 func readAndCleanRecentLocked(storePath string) []RecentItem {
+	return appendRecent(nil, readRecentLocked(storePath), true)
+}
+
+func readRecentLocked(storePath string) []RecentItem {
 	raw, err := os.ReadFile(storePath)
 	if err != nil || len(raw) == 0 {
 		return nil
@@ -173,27 +181,49 @@ func readAndCleanRecentLocked(storePath string) []RecentItem {
 			items = append(items, RecentItem{Path: p})
 		}
 	}
-	seen := make(map[string]struct{}, len(items))
-	out := make([]RecentItem, 0, min(len(items), MaxRecentItems))
+	return items
+}
+
+// PreviewRecent normalizes and deduplicates pending and saved entries without
+// filesystem checks while a background write is outstanding.
+func PreviewRecent(items []RecentItem) []RecentItem {
+	return appendRecent(nil, items, false)
+}
+
+func appendRecent(out, items []RecentItem, checkFiles bool) []RecentItem {
+	if len(items) == 0 {
+		return out
+	}
+	if out == nil {
+		out = make([]RecentItem, 0, min(len(items), MaxRecentItems))
+	}
+	seen := make(map[string]struct{}, MaxRecentItems)
+	for _, it := range out {
+		seen[PathKey(it.Path)] = struct{}{}
+	}
 	for _, it := range items {
 		p := normalizeRecentTarget(it.Path)
 		if p == "" {
 			continue
 		}
-		if abs, err := filepath.Abs(p); err == nil {
-			p = abs
+		if !filepath.IsAbs(p) {
+			if abs, err := filepath.Abs(p); err == nil {
+				p = abs
+			}
 		}
 		key := PathKey(p)
 		if _, dup := seen[key]; dup {
 			continue
 		}
-		info, err := os.Stat(p)
-		if err != nil {
-			continue // Filter deleted/missing entries automatically.
-		}
 		seen[key] = struct{}{}
+		if checkFiles {
+			info, err := os.Stat(p)
+			if err != nil {
+				continue // Filter deleted/missing entries automatically.
+			}
+			it.IsDir = info.IsDir()
+		}
 		it.Path = p
-		it.IsDir = info.IsDir()
 		out = append(out, it)
 		if len(out) >= MaxRecentItems {
 			break
