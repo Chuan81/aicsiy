@@ -265,10 +265,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 
 					sc.badge = "IMG"
 					if asset.PreviewOnly {
-						sc.badge = "JPEG preview"
-						if st.Lang == i18n.LangZH {
-							sc.badge = "JPEG 预览"
-						}
+						sc.badge = tr.BadgeJPEGPreview
 					} else if asset.HasPages() {
 						sc.badge = fmt.Sprintf("P%d/%d", asset.PageIndex+1, asset.PageCount)
 					} else if asset.AnimDecoder != nil {
@@ -567,11 +564,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 								}
 								stripBtn.Children(func() {
 									myui.Icon(c, iconPrivacyShield).Size(11.5, 11.5).TextColor(fg).Shrink(0)
-									stripLabel := "清除隐私"
-									if st.Lang == i18n.LangEN {
-										stripLabel = "Strip EXIF"
-									}
-									myui.Text(c, stripLabel).FontSize(10).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
+									myui.Text(c, tr.StripPrivacyShort).FontSize(10).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
 								})
 								if stripBtn.Clicked() {
 									a.requestStripMetadata(curPath)

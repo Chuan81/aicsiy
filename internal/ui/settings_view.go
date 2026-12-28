@@ -36,6 +36,117 @@ const (
 	settingsSwatchPrevRad = settingsSwatchCardRad - settingsSwatchCardPad // 6 (RadiusControl): strict concentricity
 )
 
+type settingsDropdownOption struct {
+	key    string
+	label  string
+	active bool
+	onTap  func()
+}
+
+func (a *AppUI) settingsDropdown(
+	c *myui.Context,
+	btnKey string,
+	menuLabel string,
+	dropW float32,
+	panelMinW float32,
+	alignEnd bool,
+	openPtr *bool,
+	onOpen func(),
+	opts []settingsDropdownOption,
+) {
+	if openPtr == nil || len(opts) == 0 {
+		return
+	}
+	activeLabel := opts[0].label
+	for _, opt := range opts {
+		if opt.active {
+			activeLabel = opt.label
+			break
+		}
+	}
+	if dropW < 120 {
+		dropW = 156
+	}
+	btn := myui.Row(c.Key(btnKey)).
+		Height(30).MinWidth(dropW).Padding(0, 10).Gap(8).
+		AlignItems(myui.Center).
+		Radius(RadiusControl).
+		Cursor(myui.CursorPointer).
+		Label(menuLabel + ": " + activeLabel)
+	if alignEnd {
+		btn.MaxWidth(dropW)
+	}
+	open := *openPtr
+	switch {
+	case open:
+		btn.Background(ColorChromeHoverBg).Border(1, ColorAccentCyan)
+	case btn.Hovered():
+		btn.Background(ColorChromeHoverBg).Border(1, ColorControlBorder)
+	default:
+		btn.Background(ColorSurfaceSubtle).Border(1, ColorControlBorder)
+	}
+	btn.Children(func() {
+		myui.Text(c, activeLabel).
+			Grow(1).MinWidth(0).FontSize(12).FontWeight(500).
+			TextColor(ColorTextPrimary).SingleLine()
+		myui.Icon(c, IconChevronDown).Size(10, 10).TextColor(ColorTextSecondary).Shrink(0)
+	})
+	if btn.Clicked() {
+		next := !open
+		if next && onOpen != nil {
+			onOpen()
+		}
+		*openPtr = next
+	}
+	myui.PopoverBase(c, btn, openPtr, func(panel myui.Element) {
+		if alignEnd {
+			panel.AttachTo(btn, myui.AnchorBottomEnd, myui.AnchorTopEnd).Margin(6, 0, 0, 0)
+		} else {
+			panel.AttachTo(btn, myui.AnchorBottomStart, myui.AnchorTopStart).Margin(6, 0, 0, 0)
+		}
+		panelW := max(dropW, max(panelMinW, 176))
+		panel.Width(panelW).Padding(4, 4).Gap(2).Label(menuLabel)
+		a.styleAcrylicPopover(panel, RadiusContainer)
+		for _, opt := range opts {
+			opt := opt
+			item := myui.Row(c.Key(opt.key)).
+				FillWidth().Height(28).Padding(0, 8).Gap(6).
+				AlignItems(myui.Center).
+				Radius(RadiusSubControl).
+				Cursor(myui.CursorPointer).
+				Label(opt.label)
+			hov := item.Hovered()
+			if hov {
+				item.Background(ColorChromeHoverBg)
+			}
+			fg := ColorTextSecondary
+			weight := 400
+			if opt.active {
+				fg = ColorTextPrimary
+				weight = 600
+			} else if hov {
+				fg = ColorTextPrimary
+			}
+			item.Children(func() {
+				myui.Box(c).Size(12, 12).Center().Shrink(0).Children(func() {
+					if opt.active {
+						myui.Icon(c, IconCheck).Size(11, 11).TextColor(ColorAccentBright)
+					}
+				})
+				myui.Text(c, opt.label).
+					Grow(1).MinWidth(0).FontSize(12).FontWeight(weight).
+					TextColor(fg).SingleLine()
+			})
+			if item.Clicked() {
+				*openPtr = false
+				if opt.onTap != nil {
+					opt.onTap()
+				}
+			}
+		}
+	})
+}
+
 type settingsSegOption struct {
 	key    string
 	label  string
@@ -238,7 +349,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 							case app.SettingsAppearance:
 								a.buildSettingsAppearancePane(c, segStdW, bodyInnerW)
 							case app.SettingsViewing:
-								a.buildSettingsViewingPane(c, segStdW)
+								a.buildSettingsViewingPane(c, segStdW, bodyInnerW)
 							case app.SettingsExport:
 								a.buildSettingsExportPane(c)
 							case app.SettingsShortcuts:
@@ -246,7 +357,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 							case app.SettingsAbout:
 								a.buildSettingsAboutPane(c)
 							default:
-								a.buildSettingsGeneralPane(c, segStdW)
+								a.buildSettingsGeneralPane(c, segStdW, bodyInnerW)
 							}
 						})
 				})
@@ -255,7 +366,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	})
 }
 
-func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
+func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW, bodyInnerW float32) {
 	st := a.State
 	tr := a.tr()
 	incContrast := a.effectiveIncreaseContrast()
@@ -265,40 +376,52 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 		settingsSectionLabel(c, tr.SetSecAppWindow)
 		settingsGroup(c, "set-grp-app-window", incContrast, func() {
 			settingsControlRow(c, "set-lang", tr.SetLangTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, []settingsSegOption{
-					{key: "lang-opt-auto", label: tr.SetLangAuto, active: st.Settings.Language == "auto", onTap: func() {
-						st.Settings.Language = "auto"
-						st.ApplySettings()
-						st.PersistSettings()
-					}},
-					{key: "lang-opt-zh-Hans", label: "简体中文", active: st.Settings.Language == "zh-Hans", onTap: func() {
-						st.Settings.Language = "zh-Hans"
-						st.ApplySettings()
-						st.PersistSettings()
-					}},
-					{key: "lang-opt-en", label: "English", active: st.Settings.Language == "en", onTap: func() {
-						st.Settings.Language = "en"
-						st.ApplySettings()
-						st.PersistSettings()
-					}},
+				langOpts := make([]settingsDropdownOption, 0, 1+len(i18n.AllLangs()))
+				langOpts = append(langOpts, settingsDropdownOption{
+					key:    "lang-opt-auto",
+					label:  tr.SetLangAuto,
+					active: st.Settings.Language == "auto",
+					onTap:  func() { st.SetLanguage("auto") },
 				})
+				for _, l := range i18n.AllLangs() {
+					code := l.Code()
+					langOpts = append(langOpts, settingsDropdownOption{
+						key:    "lang-opt-" + code,
+						label:  l.DisplayName(),
+						active: st.Settings.Language == code,
+						onTap:  func() { st.SetLanguage(code) },
+					})
+				}
+				dropW := float32(156)
+				if segStdW > 0 {
+					dropW = max(min(segStdW, 196), 156)
+				}
+				a.settingsDropdown(c, "set-lang-btn", tr.SetLangTitle, dropW, 176, segStdW > 0, &a.settingsLangDropOpen, func() {
+					a.settingsArcEncDropOpen = false
+				}, langOpts)
 			})
 			settingsDivider(c)
-			settingsControlRow(c, "set-open-target", tr.SetOpenTargetTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, []settingsSegOption{
-					{key: "ot-opt-ask", label: tr.OpenOptAsk, active: st.Settings.OpenTarget == app.OpenAskEveryTime, onTap: func() {
-						st.Settings.OpenTarget = app.OpenAskEveryTime
-						st.PersistSettings()
-					}},
-					{key: "ot-opt-replace", label: tr.OpenOptReplace, active: st.Settings.OpenTarget == app.OpenReplaceCurrent, onTap: func() {
-						st.Settings.OpenTarget = app.OpenReplaceCurrent
-						st.PersistSettings()
-					}},
-					{key: "ot-opt-newwin", label: tr.OpenOptNewWin, active: st.Settings.OpenTarget == app.OpenInNewWindow, onTap: func() {
-						st.Settings.OpenTarget = app.OpenInNewWindow
-						st.PersistSettings()
-					}},
-				})
+			otOpts := []settingsSegOption{
+				{key: "ot-opt-ask", label: tr.OpenOptAsk, active: st.Settings.OpenTarget == app.OpenAskEveryTime, onTap: func() {
+					st.Settings.OpenTarget = app.OpenAskEveryTime
+					st.PersistSettings()
+				}},
+				{key: "ot-opt-replace", label: tr.OpenOptReplace, active: st.Settings.OpenTarget == app.OpenReplaceCurrent, onTap: func() {
+					st.Settings.OpenTarget = app.OpenReplaceCurrent
+					st.PersistSettings()
+				}},
+				{key: "ot-opt-newwin", label: tr.OpenOptNewWin, active: st.Settings.OpenTarget == app.OpenInNewWindow, onTap: func() {
+					st.Settings.OpenTarget = app.OpenInNewWindow
+					st.PersistSettings()
+				}},
+			}
+			otStack := settingsSegShouldStack(c, bodyInnerW, segStdW, otOpts)
+			otW := segStdW
+			if otStack {
+				otW = 0
+			}
+			settingsControlRow(c, "set-open-target", tr.SetOpenTargetTitle, otStack, func() {
+				settingsSegBar(c, otW, otOpts)
 			})
 			settingsDivider(c)
 			settingsToggleRow(c, "set-pin", tr.SetPinTitle, st.Pinned, func() {
@@ -403,7 +526,7 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 				})
 			})
 			settingsDivider(c)
-			a.buildArchiveEncodingRow(c)
+			a.buildArchiveEncodingRow(c, segStdW)
 		})
 	})
 
@@ -758,10 +881,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW, bodyInnerW
 						myui.Row(c).AlignItems(myui.Center).Gap(6).Children(func() {
 							for _, sw := range AccentSwatches {
 								sw := sw
-								swName := sw.NameE
-								if st.Lang == i18n.LangZH {
-									swName = sw.NameZ
-								}
+								swName := accentSwatchName(sw, st.Lang)
 								active := st.Settings.AccentColor == sw.Hex
 								dot := myui.Box(c.Key("acc-sw-"+sw.Hex)).
 									Size(22, 22).Radius(11).Center().Shrink(0).
@@ -870,8 +990,12 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW, bodyInnerW
 					},
 				}
 			}
-			settingsControlRowSub(c, "set-ui-scale-presets", tr.SetUIScaleTitle, tr.SetUIScaleSub, segStdW == 0, func() {
-				settingsSegBar(c, scaleSegW, scaleOpts)
+			settingsControlRowSub(c, "set-ui-scale-presets", tr.SetUIScaleTitle, tr.SetUIScaleSub, settingsSegShouldStack(c, bodyInnerW, scaleSegW, scaleOpts), func() {
+				w := scaleSegW
+				if settingsSegShouldStack(c, bodyInnerW, scaleSegW, scaleOpts) {
+					w = 0
+				}
+				settingsSegBar(c, w, scaleOpts)
 			})
 			settingsDivider(c)
 			if !a.uiScaleFocused {
@@ -949,7 +1073,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW, bodyInnerW
 	})
 }
 
-func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
+func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW, bodyInnerW float32) {
 	st := a.State
 	tr := a.tr()
 	incContrast := a.effectiveIncreaseContrast()
@@ -958,17 +1082,23 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecUiChrome)
 		settingsGroup(c, "set-grp-ui-chrome", incContrast, func() {
-			settingsControlRow(c, "set-open-view", tr.SetOpenViewTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, []settingsSegOption{
-					{key: "ov-opt-standard", label: tr.OpenViewStandard, active: st.Settings.OpenView == app.OpenViewStandard, onTap: func() {
-						st.Settings.OpenView = app.OpenViewStandard
-						st.PersistSettings()
-					}},
-					{key: "ov-opt-pure", label: tr.OpenViewPureCanvas, active: st.Settings.OpenView == app.OpenViewPureCanvas, onTap: func() {
-						st.Settings.OpenView = app.OpenViewPureCanvas
-						st.PersistSettings()
-					}},
-				})
+			ovOpts := []settingsSegOption{
+				{key: "ov-opt-standard", label: tr.OpenViewStandard, active: st.Settings.OpenView == app.OpenViewStandard, onTap: func() {
+					st.Settings.OpenView = app.OpenViewStandard
+					st.PersistSettings()
+				}},
+				{key: "ov-opt-pure", label: tr.OpenViewPureCanvas, active: st.Settings.OpenView == app.OpenViewPureCanvas, onTap: func() {
+					st.Settings.OpenView = app.OpenViewPureCanvas
+					st.PersistSettings()
+				}},
+			}
+			ovStack := settingsSegShouldStack(c, bodyInnerW, segStdW, ovOpts)
+			ovW := segStdW
+			if ovStack {
+				ovW = 0
+			}
+			settingsControlRow(c, "set-open-view", tr.SetOpenViewTitle, ovStack, func() {
+				settingsSegBar(c, ovW, ovOpts)
 			})
 			settingsDivider(c)
 			settingsToggleRowSub(c, "set-auto-hide", tr.SetAutoHideChromeTitle, tr.SetAutoHideChromeSub, st.Settings.AutoHideChrome, func() {
@@ -994,24 +1124,30 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecZoomRender)
 		settingsGroup(c, "set-grp-zoom-render", incContrast, func() {
-			settingsControlRow(c, "set-defzoom", tr.SetDefZoomTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, []settingsSegOption{
-					{key: "dz-opt-fit", label: tr.DefZoomFit, active: !st.Settings.DefaultActual && !st.Settings.DefaultFitWidth, onTap: func() {
-						st.Settings.DefaultActual = false
-						st.Settings.DefaultFitWidth = false
-						st.PersistSettings()
-					}},
-					{key: "dz-opt-fitw", label: tr.DefZoomFitWidth, active: st.Settings.DefaultFitWidth && !st.Settings.DefaultActual, onTap: func() {
-						st.Settings.DefaultActual = false
-						st.Settings.DefaultFitWidth = true
-						st.PersistSettings()
-					}},
-					{key: "dz-opt-1to1", label: tr.DefZoomActual, active: st.Settings.DefaultActual, onTap: func() {
-						st.Settings.DefaultActual = true
-						st.Settings.DefaultFitWidth = false
-						st.PersistSettings()
-					}},
-				})
+			dzOpts := []settingsSegOption{
+				{key: "dz-opt-fit", label: tr.DefZoomFit, active: !st.Settings.DefaultActual && !st.Settings.DefaultFitWidth, onTap: func() {
+					st.Settings.DefaultActual = false
+					st.Settings.DefaultFitWidth = false
+					st.PersistSettings()
+				}},
+				{key: "dz-opt-fitw", label: tr.DefZoomFitWidth, active: st.Settings.DefaultFitWidth && !st.Settings.DefaultActual, onTap: func() {
+					st.Settings.DefaultActual = false
+					st.Settings.DefaultFitWidth = true
+					st.PersistSettings()
+				}},
+				{key: "dz-opt-1to1", label: tr.DefZoomActual, active: st.Settings.DefaultActual, onTap: func() {
+					st.Settings.DefaultActual = true
+					st.Settings.DefaultFitWidth = false
+					st.PersistSettings()
+				}},
+			}
+			dzStack := settingsSegShouldStack(c, bodyInnerW, segStdW, dzOpts)
+			dzW := segStdW
+			if dzStack {
+				dzW = 0
+			}
+			settingsControlRow(c, "set-defzoom", tr.SetDefZoomTitle, dzStack, func() {
+				settingsSegBar(c, dzW, dzOpts)
 			})
 			settingsDivider(c)
 			settingsToggleRowSub(c, "set-fit-noupscale", tr.SetFitNoUpscaleTitle, tr.SetFitNoUpscaleSub, st.Settings.FitNoUpscale, func() {
@@ -1095,25 +1231,30 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 			if curProv == "" {
 				curProv = "osm"
 			}
-			settingsControlRowSub(c, "set-map-provider", tr.SetMapProviderTitle, tr.SetMapProviderSub, segStdW == 0, func() {
-				mapSegW := segStdW
-				if mapSegW > 0 {
-					mapSegW = max(segStdW, 286)
-				}
-				settingsSegBar(c, mapSegW, []settingsSegOption{
-					{key: "map-opt-osm", label: tr.MapProviderOSM, active: curProv == "osm", onTap: func() {
-						st.Settings.MapProvider = "osm"
-						st.PersistSettings()
-					}},
-					{key: "map-opt-google", label: tr.MapProviderGoogle, active: curProv == "google", onTap: func() {
-						st.Settings.MapProvider = "google"
-						st.PersistSettings()
-					}},
-					{key: "map-opt-amap", label: tr.MapProviderAMap, active: curProv == "amap", onTap: func() {
-						st.Settings.MapProvider = "amap"
-						st.PersistSettings()
-					}},
-				})
+			mapOpts := []settingsSegOption{
+				{key: "map-opt-osm", label: tr.MapProviderOSM, active: curProv == "osm", onTap: func() {
+					st.Settings.MapProvider = "osm"
+					st.PersistSettings()
+				}},
+				{key: "map-opt-google", label: tr.MapProviderGoogle, active: curProv == "google", onTap: func() {
+					st.Settings.MapProvider = "google"
+					st.PersistSettings()
+				}},
+				{key: "map-opt-amap", label: tr.MapProviderAMap, active: curProv == "amap", onTap: func() {
+					st.Settings.MapProvider = "amap"
+					st.PersistSettings()
+				}},
+			}
+			mapSegW := segStdW
+			if mapSegW > 0 {
+				mapSegW = max(segStdW, 286)
+			}
+			mapStack := settingsSegShouldStack(c, bodyInnerW, mapSegW, mapOpts)
+			if mapStack {
+				mapSegW = 0
+			}
+			settingsControlRowSub(c, "set-map-provider", tr.SetMapProviderTitle, tr.SetMapProviderSub, mapStack, func() {
+				settingsSegBar(c, mapSegW, mapOpts)
 			})
 		})
 	})
@@ -2013,70 +2154,44 @@ func (a *AppUI) buildArchiveCLIRow(c *myui.Context) {
 		})
 }
 
-func (a *AppUI) buildArchiveEncodingRow(c *myui.Context) {
+func (a *AppUI) buildArchiveEncodingRow(c *myui.Context, segStdW float32) {
 	st := a.State
 	tr := a.tr()
 
-	type encOpt struct {
-		val   string
-		label string
-	}
-	opts := []encOpt{
-		{"", tr.ArchiveEncAuto},
-		{"utf-8", tr.ArchiveEncUTF8},
-		{"gb18030", tr.ArchiveEncGB18030},
-		{"shift-jis", tr.ArchiveEncShiftJIS},
-		{"big5", tr.ArchiveEncBig5},
-		{"euc-kr", tr.ArchiveEncEUCKR},
-		{"cp437", tr.ArchiveEncCP437},
-	}
 	cur := strings.ToLower(strings.TrimSpace(st.Settings.ArchiveEncoding))
 	if cur == "auto" {
 		cur = ""
 	}
-
-	myui.Column(c.Key("set-arc-encoding")).
-		FillWidth().Padding(12, settingsRowPadX).Gap(9).
-		Children(func() {
-			myui.Column(c).FillWidth().Gap(3).Children(func() {
-				myui.Text(c, tr.SetArchiveEncodingTitle).FontSize(13.5).FontWeight(500).TextColor(ColorTextPrimary)
-				myui.Text(c, tr.SetArchiveEncodingSub).FontSize(12).LineHeight(1.35).TextColor(ColorTextMuted)
-			})
-			myui.Row(c.Key("set-arc-enc-chips")).FillWidth().Wrap().Gap(6).Children(func() {
-				for _, opt := range opts {
-					opt := opt
-					active := cur == opt.val
-					chipKey := "arc-enc-" + opt.val
-					if opt.val == "" {
-						chipKey = "arc-enc-auto"
-					}
-					chip := myui.Box(c.Key(chipKey)).
-						Height(28).Padding(0, 10).Center().
-						Radius(RadiusControl).
-						Transition(myui.ElementTransition{Duration: 95 * time.Millisecond, Colors: true}).
-						Cursor(myui.CursorPointer).
-						Label(opt.label)
-					fg := ColorTextSecondary
-					weight := 500
-					if active {
-						chip.Background(ColorControlFillBg).Border(1.5, ColorAccentCyan)
-						fg = ColorTextPrimary
-						weight = 600
-					} else if chip.Hovered() {
-						chip.Background(ColorChromeHoverBg).Border(1, ColorControlBorder)
-						fg = ColorTextPrimary
-					} else {
-						chip.Background(ColorSurfaceSubtle).Border(1, ColorControlBorder)
-					}
-					chip.Children(func() {
-						myui.Text(c, opt.label).FontSize(11.5).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
-					})
-					if chip.Clicked() {
-						st.SetArchiveEncoding(opt.val)
-					}
-				}
-			})
-		})
+	rawOpts := []struct {
+		key, val, label string
+	}{
+		{"arc-enc-auto", "", tr.ArchiveEncAuto},
+		{"arc-enc-utf-8", "utf-8", tr.ArchiveEncUTF8},
+		{"arc-enc-gb18030", "gb18030", tr.ArchiveEncGB18030},
+		{"arc-enc-shift-jis", "shift-jis", tr.ArchiveEncShiftJIS},
+		{"arc-enc-big5", "big5", tr.ArchiveEncBig5},
+		{"arc-enc-euc-kr", "euc-kr", tr.ArchiveEncEUCKR},
+		{"arc-enc-cp437", "cp437", tr.ArchiveEncCP437},
+	}
+	opts := make([]settingsDropdownOption, len(rawOpts))
+	for i, opt := range rawOpts {
+		val := opt.val
+		opts[i] = settingsDropdownOption{
+			key:    opt.key,
+			label:  opt.label,
+			active: cur == val,
+			onTap:  func() { st.SetArchiveEncoding(val) },
+		}
+	}
+	dropW := float32(156)
+	if segStdW > 0 {
+		dropW = max(min(segStdW, 248), 192)
+	}
+	settingsControlRowSub(c, "set-arc-encoding", tr.SetArchiveEncodingTitle, tr.SetArchiveEncodingSub, segStdW == 0, func() {
+		a.settingsDropdown(c, "set-arc-enc-btn", tr.SetArchiveEncodingTitle, dropW, 248, segStdW > 0, &a.settingsArcEncDropOpen, func() {
+			a.settingsLangDropOpen = false
+		}, opts)
+	})
 }
 
 func (a *AppUI) launchDownloadedUpdate(c *myui.Context, updHost app.UpdateHost, downloadedPath string, info platform.UpdateInfo) {
@@ -2174,14 +2289,21 @@ func selectLocalizedReleaseNotes(s string, lang i18n.Lang) string {
 	detEnd := strings.Index(s, "</details>")
 	if detStart >= 0 && detEnd > detStart {
 		inner := s[detStart+len("<details>") : detEnd]
-		if lang == i18n.LangZH {
-			if sumEnd := strings.Index(inner, "</summary>"); sumEnd >= 0 {
-				summary := inner[:sumEnd]
-				if strings.Contains(summary, "中文") {
-					body := strings.TrimSpace(inner[sumEnd+len("</summary>"):])
-					if body != "" {
-						return body
-					}
+		if sumEnd := strings.Index(inner, "</summary>"); sumEnd >= 0 {
+			summary := inner[:sumEnd]
+			match := false
+			switch lang {
+			case i18n.LangZH:
+				match = strings.Contains(summary, "中文") || strings.Contains(summary, "简体")
+			case i18n.LangZHTW:
+				match = strings.Contains(summary, "繁體") || strings.Contains(summary, "繁中")
+			case i18n.LangJA:
+				match = strings.Contains(summary, "日本語")
+			}
+			if match {
+				body := strings.TrimSpace(inner[sumEnd+len("</summary>"):])
+				if body != "" {
+					return body
 				}
 			}
 		}
@@ -2305,32 +2427,80 @@ func settingsControlRowSub(c *myui.Context, key, title, subtitle string, stacked
 	})
 }
 
-// settingsSegBar renders an Apple macOS-style segmented control with strict concentric radii,
-// subtle fading inter-segment hairlines, and a smooth spring-animated sliding active thumb.
-func settingsSegBar(c *myui.Context, trackW float32, opts []settingsSegOption) {
-	trackKey := "seg-track"
-	if len(opts) > 0 {
-		trackKey = "seg-track-" + opts[0].key
-	}
-	pad := settingsSegTrackPad
-	gap := float32(3)
-	padX := float32(8)
+func measureSettingsSegWidths(c *myui.Context, trackW float32, opts []settingsSegOption) (pad, gap, padX float32, needW []float32, equalTotal, naturalTotal float32) {
+	pad = settingsSegTrackPad
+	gap = float32(3)
+	padX = float32(8)
 	if len(opts) >= 5 {
 		padX = 6
 		gap = 2
 	}
 	if trackW > 0 && trackW < settingsSegStdWidth {
-		padX = 4
+		padX = 6
 		gap = 2
 	}
+	needW = make([]float32, len(opts))
+	var maxNeed, sumNeed float32
+	for i, opt := range opts {
+		tw, _ := c.MeasureText(0, myui.Span{Text: opt.label, Size: 12, Weight: 600})
+		w := float32(math.Ceil(float64(tw))) + padX*2
+		needW[i] = w
+		if w > maxNeed {
+			maxNeed = w
+		}
+		sumNeed += w
+	}
+	if len(opts) > 0 {
+		chrome := pad*2 + gap*float32(len(opts)-1)
+		equalTotal = chrome + maxNeed*float32(len(opts))
+		naturalTotal = chrome + sumNeed
+	}
+	return pad, gap, padX, needW, equalTotal, naturalTotal
+}
+
+func settingsSegShouldStack(c *myui.Context, bodyInnerW, trackW float32, opts []settingsSegOption) bool {
+	if trackW <= 0 {
+		return true
+	}
+	_, _, _, _, _, natW := measureSettingsSegWidths(c, trackW, opts)
+	rowInnerW := bodyInnerW - settingsRowPadX*2
+	return max(natW, trackW)+16+124 > rowInnerW
+}
+
+// settingsSegBar renders an Apple macOS-style segmented control with strict concentric radii,
+// subtle fading inter-segment hairlines, and a smooth spring-animated sliding active thumb.
+// Segments are measured against their rendered 12px SemiBold glyphs so labels never overflow
+// their segment or outer track border in any language.
+func settingsSegBar(c *myui.Context, trackW float32, opts []settingsSegOption) {
+	trackKey := "seg-track"
+	if len(opts) > 0 {
+		trackKey = "seg-track-" + opts[0].key
+	}
+	pad, gap, padX, needW, equalTotal, naturalTotal := measureSettingsSegWidths(c, trackW, opts)
+	n := len(opts)
 
 	track := myui.Row(c.Key(trackKey)).
 		Padding(pad).Gap(gap).
 		AlignItems(myui.Center).
 		Radius(settingsSegTrackRad)
-	if trackW > 0 {
+	var segWidths []float32
+	switch {
+	case trackW > 0 && equalTotal <= trackW:
 		track.Width(trackW).Shrink(0)
-	} else {
+	case trackW > 0 && naturalTotal <= trackW:
+		track.Width(trackW).Shrink(0)
+		extra := float32(0)
+		if n > 0 {
+			extra = (trackW - naturalTotal) / float32(n)
+		}
+		segWidths = make([]float32, n)
+		for i := range opts {
+			segWidths[i] = needW[i] + extra
+		}
+	case trackW > 0:
+		track.Width(naturalTotal).Shrink(0)
+		segWidths = needW
+	default:
 		track.FillWidth()
 	}
 
@@ -2342,15 +2512,22 @@ func settingsSegBar(c *myui.Context, trackW float32, opts []settingsSegOption) {
 		}
 	}
 
-	segElems := make([]myui.Element, len(opts))
+	segElems := make([]myui.Element, n)
 	track.Children(func() {
 		for i, opt := range opts {
 			b := myui.Box(c.Key(opt.key)).
-				Grow(1).Basis(0).
 				Height(28).Padding(0, padX).Center().
 				Radius(settingsSegThumbRad).
 				Transition(myui.ElementTransition{Duration: 90 * time.Millisecond, Colors: true}).
 				Label(opt.label).Cursor(myui.CursorPointer)
+			switch {
+			case segWidths != nil:
+				b.Width(segWidths[i]).Shrink(0)
+			case trackW > 0:
+				b.Grow(1).Basis(0)
+			default:
+				b.Grow(1).MinWidth(needW[i])
+			}
 			hov := !opt.active && b.Hovered()
 			if hov {
 				b.Background(ColorChromeHoverBg)
@@ -2373,7 +2550,6 @@ func settingsSegBar(c *myui.Context, trackW float32, opts []settingsSegOption) {
 		}
 	})
 
-	n := len(opts)
 	var targetXNorm, targetWNorm float32
 	hasLayout := false
 	if n > 0 && activeIdx >= 0 {

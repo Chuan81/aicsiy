@@ -46,18 +46,20 @@ type WallpaperModalState struct {
 }
 
 var wallpaperBgPresets = []struct {
-	Hex   string
-	R     uint8
-	G     uint8
-	B     uint8
-	NameZ string
-	NameE string
+	Hex      string
+	R        uint8
+	G        uint8
+	B        uint8
+	NameZ    string
+	NameZHTW string
+	NameE    string
+	NameJA   string
 }{
-	{"#000000", 0x00, 0x00, 0x00, "纯黑", "Pure Black"},
-	{"#18181A", 0x18, 0x18, 0x1A, "暗房炭灰", "Darkroom Charcoal"},
-	{"#27272A", 0x27, 0x27, 0x2A, "石墨灰", "Graphite"},
-	{"#0F172A", 0x0F, 0x17, 0x2A, "深夜蓝", "Midnight Slate"},
-	{"#FFFFFF", 0xFF, 0xFF, 0xFF, "纯白", "Pure White"},
+	{"#000000", 0x00, 0x00, 0x00, "纯黑", "純黑", "Pure Black", "ピュアブラック"},
+	{"#18181A", 0x18, 0x18, 0x1A, "暗房炭灰", "暗房炭灰", "Darkroom Charcoal", "チャコール"},
+	{"#27272A", 0x27, 0x27, 0x2A, "石墨灰", "石墨灰", "Graphite", "グラファイト"},
+	{"#0F172A", 0x0F, 0x17, 0x2A, "深夜蓝", "深夜藍", "Midnight Slate", "ミッドナイト"},
+	{"#FFFFFF", 0xFF, 0xFF, 0xFF, "纯白", "純白", "Pure White", "ピュアホワイト"},
 }
 
 func (a *AppUI) wallpaperHost() app.WallpaperHost {
@@ -977,9 +979,16 @@ func (a *AppUI) buildWallpaperModal(c *myui.Context) {
 									renderSwatch("wp-bg-auto", wp.autoBgHex, tr.WallpaperBgAutoTip, wp.autoBgColor.R, wp.autoBgColor.G, wp.autoBgColor.B)
 
 									for _, sw := range wallpaperBgPresets {
-										name := sw.NameE
-										if a.State.Lang == i18n.LangZH {
+										var name string
+										switch a.State.Lang {
+										case i18n.LangZH:
 											name = sw.NameZ
+										case i18n.LangZHTW:
+											name = sw.NameZHTW
+										case i18n.LangJA:
+											name = sw.NameJA
+										default:
+											name = sw.NameE
 										}
 										renderSwatch("wp-bg-"+sw.Hex, sw.Hex, name, sw.R, sw.G, sw.B)
 									}

@@ -8,6 +8,7 @@ import (
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/archive"
+	"aicsiy/internal/i18n"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -608,11 +609,22 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-lang", title: tr.CmdSwitchLang, subtitle: st.Lang.DisplayName(),
-			keywords: "language english chinese zh en 语言 切换 中文 英文",
+			keywords: "language english chinese japanese zh en ja 语言 語言 切换 切換 中文 简体 繁體 英文 日本語 言語",
 			run: func(c *myui.Context) {
 				st.ToggleLang()
 			},
 		},
+	}
+
+	for _, l := range i18n.AllLangs() {
+		l := l
+		allCmds = append(allCmds, paletteEntry{
+			id: "cmd-lang-" + l.Code(), title: tr.CmdSwitchLang + " — " + l.DisplayName(), subtitle: l.Code(),
+			keywords: "language english chinese japanese zh en ja zh-hans zh-hant 语言 語言 切换 切換 中文 简体 繁體 英文 日本語 言語 " + l.DisplayName(),
+			run: func(_ *myui.Context) {
+				st.SetLanguage(l.Code())
+			},
+		})
 	}
 
 	if st.Compare.Active {

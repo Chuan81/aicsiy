@@ -141,10 +141,14 @@ func TestQuickEditCropConsolidatedDockCapsules(t *testing.T) {
 		wide bool
 	}{
 		{"wide_1280_zh", 1280, 800, i18n.LangZH, true},
+		{"wide_1280_zhtw", 1280, 800, i18n.LangZHTW, true},
 		{"wide_1280_en", 1280, 800, i18n.LangEN, true},
+		{"wide_1280_ja", 1280, 800, i18n.LangJA, true},
 		{"tight_wide_960_en", 960, 680, i18n.LangEN, true},
 		{"narrow_760_zh", 760, 520, i18n.LangZH, false},
+		{"narrow_760_zhtw", 760, 520, i18n.LangZHTW, false},
 		{"narrow_640_en", 640, 480, i18n.LangEN, false},
+		{"narrow_640_ja", 640, 480, i18n.LangJA, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := app.NewState(&fakeHost{})

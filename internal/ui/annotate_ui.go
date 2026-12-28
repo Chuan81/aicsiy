@@ -2150,11 +2150,16 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 			{editor.TextStyleOutline, "outline", tr.StyleOutline},
 			{editor.TextStyleHighlight, "ribbon", tr.StyleHighlight},
 		}
+		needW := make([]float32, len(styles))
+		for i, opt := range styles {
+			tw, _ := c.MeasureText(0, myui.Span{Text: opt.label, Size: 10.5, Weight: 500})
+			needW[i] = float32(math.Ceil(float64(tw))) + 4
+		}
 		stTrack.Children(func() {
-			for _, opt := range styles {
+			for i, opt := range styles {
 				opt := opt
 				act := curStyle == opt.st
-				b := myui.Box(c.Key("ann-tstyle-" + opt.key)).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(opt.label)
+				b := myui.Box(c.Key("ann-tstyle-" + opt.key)).Grow(1).MinWidth(needW[i]).Height(26).Padding(0, 2).Center().Cursor(myui.CursorPointer).Label(opt.label)
 				StyleMattePill(b, RadiusSubControl, act, b.Hovered())
 				fg := ColorTextSecondary
 				if act {

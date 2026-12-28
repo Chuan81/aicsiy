@@ -48,7 +48,7 @@ aicsiy/
 │   ├── cache/                 # 动态 192/96 MiB RingCache（PrimaryFitOnDemand、解码前邻居驱逐、低资源单主车道、内联加急升级、TrimToIdle、Clear 重置 estBytesAvg）、字节预算惰性 LRU ThumbStore（ICC 同步、极重格式串行化）、MetaStore（CancelInFlight）、Oklab 与 RGB/Parade 直方图引擎
 │   ├── decoder/               # 37 扩展名路由、WIC 零池 24 位与 8bpp 灰度分条、SWAR FitProxy/缩略图下采样、RAW ABI v4 (Windows syscall + Unix purego)、UltraHDR/Apple GainMap (gainmap.go)、OpenEXR PIZ/B44/DWA（并行上采样）、PSD 图层回退、BigTIFF、异步栅格/SVG 瓦片与 HDR/Lanczos-3 Mipmap（惰性 alphaPremulLin14 查找表）
 │   ├── editor/                # present/hdr_present/grade Kage 着色器 (8 色域 HSL、.cube LUT、点修、GPU 显示器 ICC 3D LUT)、12 工具标注 (含聚光灯)、自定义预设、EXIF 相框/水印、纯 Go VP8/VP8L WebP、真无损 JPEG DCT 与原地 EXIF 编辑
-│   ├── i18n/                  # 简体中文 / English 双语运行时词典
+│   ├── i18n/                  # 4 语言运行时词典（zh-Hans、zh-Hant、en、ja）
 │   ├── imgmeta/               # 零依赖 EXIF、GPS/海拔、IPTC/XMP 与 RAW 内嵌预览解析器
 │   ├── platform/              # DLL 加固、SHChangeNotifyRegister (Windows) / kqueue (macOS) / inotify+epoll (Linux) 目录监听、LCMapStringEx 排序键、WCS/CoreGraphics/X11·colord ICC、WinRT/Vision/tesseract OCR、CUPS/多桌面壁纸、Unix 套接字单实例、纯 Go 二维码、最近打开、敏感临时文件覆零清理与官方直连更新器
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map、ICC v4 mAB/mBA/mpet (icc_mpe.go) 与 33³ 四面体 3D LUT

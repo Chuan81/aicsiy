@@ -25,7 +25,7 @@ func TestTopBarPinButtonHitTestActiveStateAndToasts(t *testing.T) {
 	writeTestPNG(t, p1, 900, 600, color.RGBA{R: 48, G: 84, B: 120, A: 255})
 	writeTestPNG(t, p2, 800, 600, color.RGBA{R: 120, G: 76, B: 48, A: 255})
 
-	for _, lang := range []i18n.Lang{i18n.LangZH, i18n.LangEN} {
+	for _, lang := range i18n.AllLangs() {
 		t.Run(lang.Code(), func(t *testing.T) {
 			host := &fakeHost{}
 			st := app.NewState(host)

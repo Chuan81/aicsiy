@@ -592,12 +592,11 @@ func (s *State) ApplySettings() {
 		s.Host.SetAlwaysOnTop(s.Pinned)
 	}
 	prevLang := s.Lang
-	switch s.Settings.Language {
-	case "zh-Hans":
-		s.Lang = i18n.LangZH
-	case "en":
-		s.Lang = i18n.LangEN
-	default:
+	if s.Settings.Language == "auto" {
+		s.Lang = i18n.DetectFromTags(s.OSLangTags)
+	} else if lang, ok := i18n.ParseLangCode(s.Settings.Language); ok {
+		s.Lang = lang
+	} else {
 		s.Lang = i18n.DetectFromTags(s.OSLangTags)
 	}
 	if s.Lang != prevLang && s.OnLanguageChanged != nil {
@@ -2628,12 +2627,29 @@ func (s *State) ExitQuickEdit() {
 	}
 }
 
-// ToggleLang toggles UI language between Simplified Chinese and English and persists.
+// ToggleLang cycles UI language through all supported languages and persists.
 func (s *State) ToggleLang() {
-	s.Lang = s.Lang.Next()
-	s.Settings.Language = s.Lang.Code()
+	s.SetLanguage(s.Lang.Next().Code())
+}
+
+// SetLanguage sets the UI language preference ("auto", "zh-Hans", "zh-Hant", "en", "ja",
+// or normalized alias), persists it, and notifies OnLanguageChanged if the active Lang changed.
+func (s *State) SetLanguage(code string) {
+	if strings.EqualFold(strings.TrimSpace(code), "auto") || strings.TrimSpace(code) == "" {
+		s.Settings.Language = "auto"
+	} else if lang, ok := i18n.ParseLangCode(code); ok {
+		s.Settings.Language = lang.Code()
+	} else {
+		s.Settings.Language = "auto"
+	}
+	prevLang := s.Lang
+	if s.Settings.Language == "auto" {
+		s.Lang = i18n.DetectFromTags(s.OSLangTags)
+	} else if lang, ok := i18n.ParseLangCode(s.Settings.Language); ok {
+		s.Lang = lang
+	}
 	s.PersistSettings()
-	if s.OnLanguageChanged != nil {
+	if s.Lang != prevLang && s.OnLanguageChanged != nil {
 		s.OnLanguageChanged(s.Lang)
 	}
 }

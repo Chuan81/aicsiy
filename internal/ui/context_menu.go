@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"path/filepath"
 	"time"
 
@@ -74,9 +75,17 @@ func (a *AppUI) buildStageContextMenu(
 			if ctxMenuItem(c, menu.Item(), IconSearch, tr.MenuCommandPalette, a.scLabel(app.ShortcutCommandPalette), false, false).Clicked() {
 				a.setPaletteOpen(true)
 			}
-			if ctxMenuItem(c, menu.Item(), IconGlobe, tr.MenuSwitchLang, "", false, false).Clicked() {
-				st.ToggleLang()
-			}
+			langSub := ctxSubmenuRow(c, menu, IconGlobe, tr.MenuSwitchLang)
+			menu.Submenu(langSub, func(subPanel myui.Element) {
+				subPanel.Width(176).Padding(ctxMenuPanelPad).Gap(1)
+				a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
+				for _, l := range i18n.AllLangs() {
+					l := l
+					if ctxMenuCheckItem(c, menu.CheckItem(st.Lang == l), l.DisplayName(), "", st.Lang == l).Clicked() {
+						st.SetLanguage(l.Code())
+					}
+				}
+			})
 			return
 		}
 
@@ -232,6 +241,43 @@ func (a *AppUI) buildTransformSubmenu(c *myui.Context, menu myui.MenuParts) {
 	})
 }
 
+type ctxMenuMeasureRow struct {
+	label    string
+	shortcut string
+	weight   int
+}
+
+func ctxMenuFitWidth(c *myui.Context, minW float32, rows ...ctxMenuMeasureRow) float32 {
+	const (
+		panelPad2  = ctxMenuPanelPad * 2 // 4
+		rowPad2    = float32(9 * 2)      // 18
+		iconW      = float32(15)
+		gap        = float32(9)
+		baseChrome = panelPad2 + rowPad2 + iconW + gap // 46
+	)
+	best := minW
+	for _, r := range rows {
+		if r.label == "" {
+			continue
+		}
+		w := r.weight
+		if w <= 0 {
+			w = 500
+		}
+		lblW, _ := c.MeasureText(0, myui.Span{Text: r.label, Size: 12.5, Weight: w})
+		need := baseChrome + float32(math.Ceil(float64(lblW)))
+		if r.shortcut != "" {
+			scW, _ := c.MeasureText(0, myui.Span{Text: r.shortcut, Font: FontMono, Size: 10.5, Features: "tnum"})
+			need += gap + float32(math.Ceil(float64(scW)))
+		}
+		need += 6
+		if need > best {
+			best = need
+		}
+	}
+	return min(best, 360)
+}
+
 func (a *AppUI) buildCopySubmenu(c *myui.Context, menu myui.MenuParts) {
 	st := a.State
 	tr := a.tr()
@@ -239,7 +285,18 @@ func (a *AppUI) buildCopySubmenu(c *myui.Context, menu myui.MenuParts) {
 
 	sub := ctxSubmenuRow(c, menu, IconCopy, tr.MenuCopySub)
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(234).Padding(ctxMenuPanelPad).Gap(1)
+		rows := []ctxMenuMeasureRow{
+			{label: tr.MenuCopyImage, shortcut: a.scLabel(app.ShortcutCopyImage)},
+			{label: tr.MenuCopyFile, shortcut: a.scLabel(app.ShortcutCopyFile)},
+			{label: tr.MenuCopyPath},
+		}
+		if a.isEditingMode() {
+			rows = append(rows, ctxMenuMeasureRow{label: tr.CopyRecipeBtn, shortcut: a.scLabel(app.ShortcutCopyRecipe)})
+			if a.hasCopiedRecipe {
+				rows = append(rows, ctxMenuMeasureRow{label: tr.PasteRecipeBtn, shortcut: a.scLabel(app.ShortcutPasteRecipe)})
+			}
+		}
+		subPanel.Width(ctxMenuFitWidth(c, 234, rows...)).Padding(ctxMenuPanelPad).Gap(1)
 		a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
 
 		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyImage, a.scLabel(app.ShortcutCopyImage), false, false).Clicked() {
@@ -272,7 +329,20 @@ func (a *AppUI) buildMoreSystemSubmenu(c *myui.Context, menu myui.MenuParts) {
 
 	sub := ctxSubmenuRow(c, menu, IconSettings, tr.MenuMoreSub)
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(234).Padding(ctxMenuPanelPad).Gap(1)
+		moreRows := []ctxMenuMeasureRow{
+			{label: tr.MenuOpenImage, shortcut: a.scLabel(app.ShortcutOpenImage)},
+			{label: tr.MenuNewWindow, shortcut: a.scLabel(app.ShortcutNewWindow)},
+			{label: tr.MenuOpenInNewWin, shortcut: a.scLabel(app.ShortcutOpenNewWin)},
+			{label: tr.MenuOpenWith},
+			{label: tr.MenuPrintImage, shortcut: a.scLabel(app.ShortcutPrint)},
+			{label: tr.MenuSetWallpaper},
+			{label: tr.MenuRefreshFolder, shortcut: a.scLabel(app.ShortcutRefresh)},
+			{label: tr.MenuCommandPalette, shortcut: a.scLabel(app.ShortcutCommandPalette)},
+			{label: tr.MenuSettings, shortcut: a.scLabel(app.ShortcutSettings)},
+			{label: tr.MenuCloseImage},
+			{label: tr.MenuPermDelete, shortcut: a.scLabel(app.ShortcutPermDelete)},
+		}
+		subPanel.Width(ctxMenuFitWidth(c, 234, moreRows...)).Padding(ctxMenuPanelPad).Gap(1)
 		a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
 
 		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, a.scLabel(app.ShortcutOpenImage), false, false).Clicked() {
@@ -536,9 +606,17 @@ func (a *AppUI) buildRecentSubmenu(c *myui.Context, menu myui.MenuParts) {
 }
 
 func (a *AppUI) buildBackdropSubmenu(c *myui.Context, menu myui.MenuParts, title string) {
+	tr := a.tr()
 	sub := ctxSubmenuRow(c, menu, IconImageFrame, title)
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(198).Padding(ctxMenuPanelPad).Gap(1)
+		w := ctxMenuFitWidth(c, 198,
+			ctxMenuMeasureRow{label: tr.ThemeSystem},
+			ctxMenuMeasureRow{label: tr.ThemeDark},
+			ctxMenuMeasureRow{label: tr.ThemeLight},
+			ctxMenuMeasureRow{label: tr.SetAlphaGridTitle},
+			ctxMenuMeasureRow{label: tr.MenuAlphaGridLight, shortcut: a.scLabel(app.ShortcutAlphaGridMode)},
+		)
+		subPanel.Width(w).Padding(ctxMenuPanelPad).Gap(1)
 		a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
 		a.buildBackdropRadios(c, menu)
 	})

@@ -1311,8 +1311,12 @@ func TestWave2BSettingsAdditionsPersistence(t *testing.T) {
 			st.Settings.SlideshowShuffle, st.Settings.SlideshowPureCanvas, st.Settings.MapProvider)
 	}
 
-	// 2. General pane: Archive Encoding = shift-jis
+	// 2. General pane: Archive Encoding = shift-jis (via dropdown)
 	st.SettingsCat = app.SettingsGeneral
+	tt.Frame()
+	if err := tt.Click(tr.SetArchiveEncodingTitle + ": " + tr.ArchiveEncAuto); err != nil {
+		t.Fatalf("open Archive Encoding dropdown failed: %v", err)
+	}
 	tt.Frame()
 	if err := tt.Click(tr.ArchiveEncShiftJIS); err != nil {
 		t.Fatalf("click Archive Encoding Shift-JIS failed: %v", err)

@@ -3709,21 +3709,24 @@ func TestSettingsAlignedSegmentedLayoutAndCustomizableShortcutsSync(t *testing.T
 	if !tt.HasText(tr.SetSecAppWindow) || !tt.HasText(tr.SetSecFileSafety) {
 		t.Fatalf("expected semantic section headings %q and %q in Settings -> General", tr.SetSecAppWindow, tr.SetSecFileSafety)
 	}
-	rLangAuto, okLang1 := tt.Find(tr.SetLangAuto)
-	rLangEN, okLang2 := tt.Find("English")
+	langBtnLabel := tr.SetLangTitle + ": " + tr.SetLangAuto
+	if st.Settings.Language != "auto" {
+		langBtnLabel = tr.SetLangTitle + ": " + st.Lang.DisplayName()
+	}
+	rLangBtn, okLangBtn := tt.Find(langBtnLabel)
 	rAsk, ok1 := tt.Find(tr.OpenOptAsk)
 	rNewWin, ok2 := tt.Find(tr.OpenOptNewWin)
-	if !okLang1 || !okLang2 || !ok1 || !ok2 {
-		t.Fatalf("missing segmented option pills in Settings -> General: %v %v %v %v", okLang1, okLang2, ok1, ok2)
+	if !okLangBtn || !ok1 || !ok2 {
+		t.Fatalf("missing language dropdown or segmented pills in Settings -> General: langBtn=%v (%q) open=[%v %v]",
+			okLangBtn, langBtnLabel, ok1, ok2)
 	}
-	if math.Abs(float64(rLangAuto.X-rAsk.X)) > 1.5 {
-		t.Fatalf("General segmented bars left edge misaligned: lang.X=%.1f ask.X=%.1f", rLangAuto.X, rAsk.X)
+	if rLangBtn.W < 150 || rLangBtn.H < 28 {
+		t.Fatalf("language dropdown trigger collapsed in Settings -> General: %+v", rLangBtn)
 	}
-	rightLang := rLangEN.X + rLangEN.W
+	if rAsk.X >= rNewWin.X {
+		t.Fatalf("General open-target pills order invalid: ask.X=%.1f newWin.X=%.1f", rAsk.X, rNewWin.X)
+	}
 	right1 := rNewWin.X + rNewWin.W
-	if math.Abs(float64(rightLang-right1)) > 1.5 {
-		t.Fatalf("General segmented bars right edge misaligned: langR=%.1f askR=%.1f", rightLang, right1)
-	}
 
 	st.SettingsCat = app.SettingsViewing
 	tt.Advance(160 * time.Millisecond)

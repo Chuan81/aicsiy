@@ -48,7 +48,7 @@ aicsiy/
 │   ├── cache/                 # Dynamic 192/96 MiB RingCache (PrimaryFitOnDemand, pre-decode neighbor eviction, Low-Res single primary lane, inline urgent upgrade, TrimToIdle, estBytesAvg reset), byte-budgeted lazy-LRU ThumbStore (ICC synced, extreme-format serialization), MetaStore (CancelInFlight), Oklab & RGB/Parade histograms
 │   ├── decoder/               # 37-extension router, WIC zero-pool 24-bit & 8bpp gray strips, SWAR FitProxy/Thumb downsampling, RAW ABI v4 (Windows syscall + Unix purego), UltraHDR/Apple GainMap (gainmap.go), OpenEXR PIZ/B44/DWA (parallel upsample), PSD layer fallback, BigTIFF, async raster/SVG tiles & HDR/Lanczos-3 mipmaps (lazy alphaPremulLin14 LUT)
 │   ├── editor/                # present/hdr_present/grade Kage shaders (8-band HSL, .cube LUT, Spot Heal, GPU Display ICC 3D LUT), 12-tool Annotate (incl. Spotlight), custom presets, EXIF frames/watermarks, pure-Go VP8/VP8L WebP, lossless JPEG DCT & in-place EXIF editing
-│   ├── i18n/                  # Runtime Simplified Chinese / English string catalog
+│   ├── i18n/                  # Runtime 4-language catalog (zh-Hans, zh-Hant, en, ja)
 │   ├── imgmeta/               # Zero-dependency EXIF, GPS/altitude, IPTC/XMP & RAW embedded preview parser
 │   ├── platform/              # DLL hardening, SHChangeNotifyRegister (Windows) / kqueue (macOS) / inotify+epoll (Linux) watchers, LCMapStringEx sort keys, WCS/CoreGraphics/X11·colord ICC, WinRT/Vision/tesseract OCR, CUPS/DE wallpaper, Unix socket IPC, pure-Go QR, Recent, sensitive temp zero-wipe & official GitHub Releases updater
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map, ICC v4 mAB/mBA/mpet (icc_mpe.go) & 33³ tetrahedral 3D LUT

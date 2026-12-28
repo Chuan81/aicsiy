@@ -6,6 +6,7 @@ This unreleased update introduces an opt-in **Low Resource Mode**, accelerates c
 
 ## Added
 
+- **Traditional Chinese (`zh-Hant`) & Japanese (`ja`) UI Support**: Added complete Taiwan Traditional Chinese (`繁體中文`) and Japanese (`日本語`) runtime localizations alongside `简体中文` and `English`, including automatic OS locale detection (`zh-Hant`/`zh-TW`/`zh-HK`/`zh-MO` → `zh-Hant`, `ja*` → `ja`), alias normalization in `settings.json`, a 5-option wrapping language selector in Settings, a 4-language Context Menu submenu, direct Command Palette entries with multilingual keywords, localized native dialogs/menus/Jump List, Inno Setup 7.1.1 installer languages, and macOS `CFBundleLocalizations` (`en`, `zh_CN`, `zh_TW`, `ja`).
 - **Low Resource Mode** (`Settings → General → App & Window → Low Resource Mode`, default off; `settings.json` `low_resource_mode`):
   - Dynamically lowers Go `GOMEMLIMIT` (`384 → 224 MiB`, respecting user `GOMEMLIMIT` env overrides), halves `RingCache` (`192 → 96 MiB`), serializes primary decoding (`1` lane vs `2`), uses 1-image directional prefetch, caps large-image Fit previews at `1920px`, and tightens `ThumbStore` caps (`48 / 16 MiB` Default, `96 / 24 MiB` Gallery, `16 / 8 MiB` Hidden; `maxWorkers ≤ 2`; no Gallery overscan decode rows).
   - Demotes active `1:1` images to Fit previews when minimized/hidden and automatically re-promotes on restore.

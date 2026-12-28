@@ -30,7 +30,7 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 		for _, locale := range []struct {
 			name string
 			lang i18n.Lang
-		}{{"ZH", i18n.LangZH}, {"EN", i18n.LangEN}} {
+		}{{"ZH", i18n.LangZH}, {"ZHTW", i18n.LangZHTW}, {"EN", i18n.LangEN}, {"JA", i18n.LangJA}} {
 			wide := size.w == 1280
 			if wide && (os.Getenv("AICSIY_DUMP_NARROW_SHOTS") == "" || locale.lang != i18n.LangZH) {
 				continue

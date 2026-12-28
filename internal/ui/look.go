@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/i18n"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -41,18 +42,39 @@ const (
 
 // Curated darkroom-tuned accent swatches for Settings -> Appearance -> Custom Accent.
 var AccentSwatches = []struct {
-	Hex   string
-	NameZ string
-	NameE string
+	Hex      string
+	NameZ    string
+	NameZHTW string
+	NameE    string
+	NameJA   string
 }{
-	{"#38BDF8", "冰青", "Ice Cyan"},
-	{"#3B82F6", "蔚蓝", "Blue"},
-	{"#8B5CF6", "暮紫", "Violet"},
-	{"#EC4899", "绯粉", "Rose"},
-	{"#F97316", "暖橙", "Orange"},
-	{"#EAB308", "琥珀", "Amber"},
-	{"#10B981", "翠绿", "Emerald"},
-	{"#94A3B8", "曜银", "Silver"},
+	{"#38BDF8", "冰青", "冰青", "Ice Cyan", "アイスシアン"},
+	{"#3B82F6", "蔚蓝", "蔚藍", "Blue", "ブルー"},
+	{"#8B5CF6", "暮紫", "暮紫", "Violet", "バイオレット"},
+	{"#EC4899", "绯粉", "緋粉", "Rose", "ローズ"},
+	{"#F97316", "暖橙", "暖橙", "Orange", "オレンジ"},
+	{"#EAB308", "琥珀", "琥珀", "Amber", "アンバー"},
+	{"#10B981", "翠绿", "翠綠", "Emerald", "エメラルド"},
+	{"#94A3B8", "曜银", "曜銀", "Silver", "シルバー"},
+}
+
+func accentSwatchName(sw struct {
+	Hex      string
+	NameZ    string
+	NameZHTW string
+	NameE    string
+	NameJA   string
+}, lang i18n.Lang) string {
+	switch lang {
+	case i18n.LangZH:
+		return sw.NameZ
+	case i18n.LangZHTW:
+		return sw.NameZHTW
+	case i18n.LangJA:
+		return sw.NameJA
+	default:
+		return sw.NameE
+	}
 }
 
 var (

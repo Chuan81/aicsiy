@@ -49,11 +49,14 @@ type mygoHost struct {
 	relaunchPending atomic.Bool
 }
 
-func (h *mygoHost) isZH() bool {
+func (h *mygoHost) strings() *i18n.Strings {
 	h.mu.RLock()
 	st := h.state
 	h.mu.RUnlock()
-	return st == nil || st.Lang == i18n.LangZH
+	if st == nil {
+		return i18n.GetForOS(i18n.LangZH, runtime.GOOS)
+	}
+	return st.Strings()
 }
 
 func (h *mygoHost) setWindow(w *mygo.Window) {
@@ -123,18 +126,10 @@ func (h *mygoHost) QuitApp() {
 
 func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
 	w := h.window()
-	zh := h.isZH()
-	title := "Open Image — aicsiy"
-	filterName := "All Supported Images"
-	allFiles := "All Files"
-	if zh {
-		title = "打开图片或压缩包 — aicsiy"
-		filterName = "所有支持的图像与压缩包"
-		allFiles = "所有文件"
-	} else {
-		title = "Open Image or Archive — aicsiy"
-		filterName = "All Supported Images & Archives"
-	}
+	tr := h.strings()
+	title := tr.DialogOpenFileTitle
+	filterName := tr.DialogOpenFileFilter
+	allFiles := tr.DialogAllFiles
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:   w,
@@ -163,10 +158,7 @@ func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
 
 func (h *mygoHost) OpenFolderDialog(onPicked func(dir string)) {
 	w := h.window()
-	title := "Open Folder — aicsiy"
-	if h.isZH() {
-		title = "打开图片文件夹 — aicsiy"
-	}
+	title := h.strings().DialogOpenFolderTitle
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:    w,
@@ -188,12 +180,9 @@ func (h *mygoHost) OpenFolderDialog(onPicked func(dir string)) {
 
 func (h *mygoHost) SaveFileDialog(defaultPath string, onPicked func(dstPath string)) {
 	w := h.window()
-	title := "Save Edited Copy — aicsiy"
-	btnLbl := "Save Copy"
-	if h.isZH() {
-		title = "保存编辑副本 — aicsiy"
-		btnLbl = "保存副本"
-	}
+	tr := h.strings()
+	title := tr.DialogSaveCopyTitle
+	btnLbl := tr.DialogSaveCopyBtn
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(defaultPath), "."))
 	filters := []mygo.FileFilter{
 		{Name: "PNG Image", Extensions: []string{"png"}},
@@ -355,10 +344,7 @@ func installMacOSMenuBar(viewer *appUI.AppUI, host *mygoHost, dispatchPaths func
 		}
 		fn()
 	}
-	fileLabel, viewLabel := "File", "View"
-	if state.Lang == i18n.LangZH {
-		fileLabel, viewLabel = "文件", "视图"
-	}
+	fileLabel, viewLabel := tr.MacMenuFile, tr.MacMenuView
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{
 			Label: "aicsiy",
@@ -1086,22 +1072,17 @@ func (c *openFileCoalescer) stop() {
 	c.mu.Unlock()
 }
 
-func configureWindowsJumpList(zh bool) {
+func configureWindowsJumpList(tr *i18n.Strings) {
 	if runtime.GOOS != "windows" {
 		return
 	}
-	newWinTitle, newWinDesc := "New Window", "Open an independent aicsiy viewer window"
-	openTitle, openDesc := "Open Image...", "Choose image files to inspect"
-	dirTitle, dirDesc := "Open Folder...", "Open an entire image folder"
-	if zh {
-		newWinTitle, newWinDesc = "新建窗口", "开启独立看图窗口以便多图并排对比"
-		openTitle, openDesc = "打开图片...", "选择要查看或快编的图片"
-		dirTitle, dirDesc = "打开文件夹...", "浏览整个图片目录"
+	if tr == nil {
+		tr = i18n.GetForOS(i18n.LangEN, runtime.GOOS)
 	}
 	_ = mygo.App.JumpList.SetTasks([]mygo.JumpListTask{
-		{Title: newWinTitle, Description: newWinDesc, Args: []string{"--new-window"}},
-		{Title: openTitle, Description: openDesc, Args: []string{"--open"}},
-		{Title: dirTitle, Description: dirDesc, Args: []string{"--open-folder"}},
+		{Title: tr.JumpListNewWindow, Description: tr.JumpListNewWindowDesc, Args: []string{"--new-window"}},
+		{Title: tr.JumpListOpenImage, Description: tr.JumpListOpenImageDesc, Args: []string{"--open"}},
+		{Title: tr.JumpListOpenFolder, Description: tr.JumpListOpenFolderDesc, Args: []string{"--open-folder"}},
 	})
 }
 
@@ -1165,7 +1146,7 @@ func main() {
 
 	mygo.App.SetName("aicsiy")
 	mygo.App.SetVersion(app.Version)
-	mygo.App.SetLanguages("zh-Hans", "en")
+	mygo.App.SetLanguages("zh-Hans", "zh-Hant", "en", "ja")
 	// Keep window-state.json, shader cache, logs, and app user data strictly alongside aicsiy.exe in true portable mode!
 	appDataDir, portableMode := platform.AppDataDirInfo()
 	if portableMode {
@@ -1639,7 +1620,7 @@ func main() {
 		installMacOSMenuBar(rootUI, host, dispatchPaths)
 		state.OnLanguageChanged = func(lang i18n.Lang) {
 			installMacOSMenuBar(rootUI, host, dispatchPaths)
-			go configureWindowsJumpList(lang == i18n.LangZH)
+			go configureWindowsJumpList(i18n.GetForOS(lang, runtime.GOOS))
 		}
 		win := mygo.NewWindow(winOpts)
 		pendingMu.Lock()
@@ -1899,13 +1880,13 @@ func main() {
 		// Register Explorer JumpList and clean stale update packages asynchronously
 		// after the first frame. HDR and Quick Edit shaders carry precompiled DXBC
 		// and initialize lazily on demand (<0.1ms) without allocating unused GPU state.
-		isZH := state.Lang == i18n.LangZH
+		initStrings := state.Strings()
 		go func() {
 			go platform.CleanupStaleOldExecutable()
 			go platform.CleanupUpdateDownloads(app.Version, 7*24*time.Hour)
 			if runtime.GOOS == "windows" {
 				time.Sleep(250 * time.Millisecond)
-				configureWindowsJumpList(isZH)
+				configureWindowsJumpList(initStrings)
 				time.Sleep(250 * time.Millisecond)
 			} else {
 				time.Sleep(500 * time.Millisecond)

@@ -75,6 +75,8 @@ ChangesAssociations=yes
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "chinesetraditional"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [CustomMessages]
 english.WinIntegrationGroup=Windows Integration:
@@ -83,6 +85,12 @@ english.ShellThumbTask=Enable Explorer thumbnails for PSD, EXR, DDS, TGA, QOI, K
 chinesesimplified.WinIntegrationGroup=Windows 系统集成：
 chinesesimplified.RegisterAssocTask=在「打开方式」和「默认应用」中显示 aicsiy
 chinesesimplified.ShellThumbTask=为 PSD、EXR、DDS、TGA、QOI、KRA、SVG（及缺失系统解码器时的 JXL、WebP、HEIC、AVIF）启用资源管理器缩略图
+chinesetraditional.WinIntegrationGroup=Windows 系統整合：
+chinesetraditional.RegisterAssocTask=在「開啟檔案」和「預設應用程式」中顯示 aicsiy
+chinesetraditional.ShellThumbTask=為 PSD、EXR、DDS、TGA、QOI、KRA、SVG（及缺少系統解碼器時的 JXL、WebP、HEIC、AVIF）啟用檔案總管縮圖
+japanese.WinIntegrationGroup=Windows 統合:
+japanese.RegisterAssocTask=「プログラムから開く」と「既定のアプリ」に aicsiy を表示
+japanese.ShellThumbTask=PSD、EXR、DDS、TGA、QOI、KRA、SVG（およびシステムコーデックがない場合の JXL、WebP、HEIC、AVIF）のエクスプローラー サムネイルを有効にする
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

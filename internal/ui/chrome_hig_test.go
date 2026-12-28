@@ -955,3 +955,49 @@ func TestSidebarOpenCloseZeroJitter(t *testing.T) {
 		t.Fatalf("closing Quick Edit drawer must NOT flash Inspector sections mid-close")
 	}
 }
+
+func TestChromeTopBarAndDockAllLangs(t *testing.T) {
+	t.Setenv("AICSIY_LOOK", "windows")
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "01.png")
+	p2 := filepath.Join(dir, "02.png")
+	writeTestPNG(t, p1, 800, 600, color.RGBA{R: 48, G: 84, B: 120, A: 255})
+	writeTestPNG(t, p2, 800, 600, color.RGBA{R: 120, G: 76, B: 48, A: 255})
+
+	for _, lang := range i18n.AllLangs() {
+		for _, sz := range []struct{ w, h int }{{1280, 800}, {640, 480}} {
+			t.Run(fmt.Sprintf("%s_%dx%d", lang.Code(), sz.w, sz.h), func(t *testing.T) {
+				st := app.NewState(&fakeHost{})
+				st.Lang = lang
+				st.SetThemeMode(app.ThemeDark)
+				st.Settings.AutoHideChrome = false
+				if err := st.OpenPath(p1); err != nil {
+					t.Fatal(err)
+				}
+				waitReady(t, st)
+				uiApp := NewAppUI(st)
+				t.Cleanup(func() {
+					uiApp.ReleaseResources()
+					st.Cache.Clear()
+					uiApp.thumbStore.Clear()
+				})
+				tt := myui.NewTester(uiApp.View, sz.w, sz.h)
+				tt.SetDark(true)
+				tt.Frame()
+				tr := uiApp.tr()
+				for _, lbl := range []string{tr.WinMinimize, tr.WinClose, tr.ModeGallery, tr.ModeInspect} {
+					r, ok := tt.Find(lbl)
+					if !ok || r.W <= 0 || r.H <= 0 || r.X < -0.5 || r.X+r.W > float32(sz.w)+0.5 {
+						t.Fatalf("%s %dx%d: %q missing or clipped: ok=%v rect=%+v", lang.Code(), sz.w, sz.h, lbl, ok, r)
+					}
+				}
+				if sz.w >= 1000 {
+					rEdit, ok := tt.Find(tr.Edit)
+					if !ok || rEdit.W <= 0 {
+						t.Fatalf("%s: QuickEdit tab missing at %dx%d", lang.Code(), sz.w, sz.h)
+					}
+				}
+			})
+		}
+	}
+}

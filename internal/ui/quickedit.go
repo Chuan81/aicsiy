@@ -1214,16 +1214,18 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 
 		// Convenient Save & Next (or instant Next when unmodified) for rapid multi-photo grading flow
 		if st.Playlist.Len() > 1 {
+			nextLabel := stripTrailingShortcutSuffix(tr.NextImageTip)
 			nextTip := tr.NextImageTip
 			if modified {
-				nextTip = tr.SaveActionBtn + " → " + stripTrailingShortcutSuffix(tr.NextImageTip)
+				nextLabel = tr.SaveActionBtn + " → " + nextLabel
+				nextTip = nextLabel
 			}
 			nextBtn := myui.Box(c.Key("qe-save-next")).
 				Size(footerBtnH, footerBtnH).Center().Shrink(0).Radius(footerBtnR).
 				Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 				Cursor(myui.CursorPointer).
 				Tooltip(nextTip).
-				Label("Save and Next")
+				Label(nextLabel)
 			if nextBtn.Hovered() {
 				nextBtn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
 			} else {

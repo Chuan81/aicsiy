@@ -946,10 +946,7 @@ func (a *AppUI) attachFileDragOut(el myui.Element, path string, asset *decoder.A
 
 // emptyStateHint is the single quiet line shown on the empty (no-Welcome) canvas.
 func emptyStateHint(lang i18n.Lang) string {
-	if lang == i18n.LangZH {
-		return "拖入图片，或按 " + formatPlatformShortcutText("Ctrl+O") + " 打开"
-	}
-	return "Drop a photo here, or press " + formatPlatformShortcutText("Ctrl+O") + " to open"
+	return fmt.Sprintf(i18n.Get(lang).EmptyStateHintFmt, formatPlatformShortcutText("Ctrl+O"))
 }
 
 func (a *AppUI) buildEmptyState(c *myui.Context) {

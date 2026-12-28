@@ -60,7 +60,7 @@
 
 ## Key Features
 
-- **Clean Distraction-Free Interface**: Follow-System / Dark / Light themes, custom interface scaling (`75%–200%`), idle auto-hiding toolbars, and **Pure Canvas (`Tab`)** to hide all chrome.
+- **Clean Distraction-Free Interface**: Follow-System / Dark / Light themes, 4 UI languages (`简体中文`, `繁體中文`, `English`, `日本語`), custom interface scaling (`75%–200%`), idle auto-hiding toolbars, and **Pure Canvas (`Tab`)** to hide all chrome.
 - **37 Viewing & 11 Export Formats**: Covers everyday images, animated formats (`0.25x–2.0x` speed & frame export), SVG, AVIF/HEIC/JXL, OpenEXR, PSD/PSB, BigTIFF, and optional multi-core camera RAW decoding ([Formats, RAW and HDR](docs/GUIDE.md#formats-raw-and-hdr)).
 - **Native HDR & Multi-Monitor Color**: Direct D3D11 FP16 output on Windows HDR displays (OpenEXR, PQ/HLG, UltraHDR JPEG, Apple HDR HEIC, Gain-Map AVIF), plus live per-display ICC color management on Windows, macOS, and Linux.
 - **Quick Edit, Crop & 12-Tool Annotate**: Same-window 16-slider GPU grading, custom presets & `.cube` 3D LUTs, Tone Curves, 8-Band HSL, Spot Heal, straighten & perspective correction, Smart Trim, EXIF frames & watermarks, 12 annotation tools (incl. Spotlight), and safe saving.

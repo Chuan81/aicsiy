@@ -138,6 +138,8 @@ type AppUI struct {
 	recordingShortcut       app.ShortcutID
 	shortcutFilter          string
 	shortcutAliasesExpanded bool
+	settingsLangDropOpen    bool
+	settingsArcEncDropOpen  bool
 	scrollUndoKey           string
 	scrollUndoAt            time.Time
 	ctxMenuOpen             bool
@@ -1478,6 +1480,8 @@ func (a *AppUI) dismissTransientPopovers() {
 	a.zoom.closeAll()
 	a.historyPopoverOpen = false
 	a.ctxMenuOpen = false
+	a.settingsLangDropOpen = false
+	a.settingsArcEncDropOpen = false
 	a.annotateUI.FontPickerOpen = false
 	a.annotateUI.FontSearchQuery = ""
 	if ws := a.w2b(); ws != nil {
@@ -1501,6 +1505,8 @@ func (a *AppUI) setSettingsOpen(open bool) {
 		a.dismissTransientPopovers()
 	} else {
 		a.recordingShortcut = ""
+		a.settingsLangDropOpen = false
+		a.settingsArcEncDropOpen = false
 	}
 }
 
@@ -2287,6 +2293,8 @@ func (a *AppUI) View(c *myui.Context) {
 			a.fileAssocValid = false
 			a.shellThumbValid = false
 			a.recordingShortcut = ""
+			a.settingsLangDropOpen = false
+			a.settingsArcEncDropOpen = false
 			myui.Row(c.Key("main-split")).Fill().AlignItems(myui.Stretch).Children(func() {
 				imgW, imgH, insets, topHovered, chromeHovered = a.buildStage(c, stageW, winH)
 
@@ -2656,6 +2664,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		case st.SettingsOpen:
 			if a.recordingShortcut != "" {
 				a.recordingShortcut = ""
+			} else if a.settingsLangDropOpen || a.settingsArcEncDropOpen {
+				a.settingsLangDropOpen = false
+				a.settingsArcEncDropOpen = false
 			} else {
 				st.SettingsOpen = false
 			}

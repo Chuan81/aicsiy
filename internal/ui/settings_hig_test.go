@@ -464,11 +464,8 @@ func TestContextMenuPaletteAndSaveModalHIGLayout(t *testing.T) {
 }
 
 func TestSettingsSixCategoriesAndCleanGrouping(t *testing.T) {
-	for _, lang := range []i18n.Lang{i18n.LangZH, i18n.LangEN} {
-		langName := "zh"
-		if lang == i18n.LangEN {
-			langName = "en"
-		}
+	for _, lang := range i18n.AllLangs() {
+		langName := lang.Code()
 		t.Run(langName, func(t *testing.T) {
 			st := app.NewState(&fakeHost{})
 			st.Lang = lang
@@ -680,9 +677,13 @@ func TestSettingsExportTwoRowChipGrid(t *testing.T) {
 		winW, winH int
 	}{
 		{"zh_1280x800", i18n.LangZH, 1280, 800},
+		{"zhtw_1280x800", i18n.LangZHTW, 1280, 800},
 		{"en_1280x800", i18n.LangEN, 1280, 800},
+		{"ja_1280x800", i18n.LangJA, 1280, 800},
 		{"zh_540x420", i18n.LangZH, 540, 420},
+		{"zhtw_540x420", i18n.LangZHTW, 540, 420},
 		{"en_540x420", i18n.LangEN, 540, 420},
+		{"ja_540x420", i18n.LangJA, 540, 420},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := app.NewState(&fakeHost{})
@@ -778,11 +779,8 @@ func TestSettingsExportTwoRowChipGrid(t *testing.T) {
 }
 
 func TestAboutCompleteFormatsAndInlineDiagnostics(t *testing.T) {
-	for _, lang := range []i18n.Lang{i18n.LangZH, i18n.LangEN} {
-		langName := "zh"
-		if lang == i18n.LangEN {
-			langName = "en"
-		}
+	for _, lang := range i18n.AllLangs() {
+		langName := lang.Code()
 		t.Run(langName, func(t *testing.T) {
 			cfgPath := filepath.Join(t.TempDir(), "settings.json")
 			host := &fakeHost{}
@@ -1224,6 +1222,151 @@ Full notes: [English](https://example.com/en)
 	}
 	if strings.Contains(en, "简体中文") || strings.Contains(en, "**") || strings.Contains(en, "https://") || strings.Contains(en, "Full notes:") {
 		t.Fatalf("expected English preview without Chinese details block or raw Markdown, got %q", en)
+	}
+	zhtw := formatReleaseNotesPreview(raw, i18n.LangZHTW)
+	if !strings.Contains(zhtw, "This release brings native Dark / Light themes") || strings.Contains(zhtw, "简体中文") {
+		t.Fatalf("expected zh-Hant fallback to primary release notes without zh-Hans block, got %q", zhtw)
+	}
+	if ja := formatReleaseNotesPreview(raw, i18n.LangJA); !strings.Contains(ja, "This release brings native Dark / Light themes") || strings.Contains(ja, "简体中文") {
+		t.Fatalf("expected ja fallback to primary release notes without zh-Hans block, got %q", ja)
+	}
+}
+
+func TestSettingsLanguageAndEncodingDropdowns(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	t.Cleanup(app.FlushPendingSettings)
+	st := app.NewState(&fakeHost{})
+	st.LoadUserSettings(cfgPath, []string{"en-US"})
+	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsGeneral
+	uiApp := NewAppUI(st)
+	t.Cleanup(uiApp.ReleaseResources)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.SetDark(true)
+	tt.Advance(180 * time.Millisecond)
+	tt.Frame()
+
+	// 1. Open Language dropdown, select Japanese, verify persistence & auto-close.
+	tr := uiApp.tr()
+	if err := tt.Click(tr.SetLangTitle + ": " + tr.SetLangAuto); err != nil {
+		t.Fatalf("open language dropdown: %v", err)
+	}
+	tt.Frame()
+	if !uiApp.settingsLangDropOpen || uiApp.settingsArcEncDropOpen {
+		t.Fatalf("expected only language dropdown open, got lang=%v enc=%v", uiApp.settingsLangDropOpen, uiApp.settingsArcEncDropOpen)
+	}
+	if err := tt.Click("日本語"); err != nil {
+		t.Fatalf("select Japanese: %v", err)
+	}
+	tt.Frame()
+	if uiApp.settingsLangDropOpen {
+		t.Fatal("expected language dropdown to auto-close on selection")
+	}
+	if st.Settings.Language != "ja" || st.Lang != i18n.LangJA {
+		t.Fatalf("expected ja active, got setting=%q lang=%v", st.Settings.Language, st.Lang)
+	}
+	app.FlushPendingSettings()
+	if saved := app.LoadSettings(cfgPath).Language; saved != "ja" {
+		t.Fatalf("expected persisted language ja, got %q", saved)
+	}
+
+	// 2. Mutual exclusion: opening archive encoding dropdown closes language dropdown.
+	tr = uiApp.tr()
+	if err := tt.Click(tr.SetLangTitle + ": 日本語"); err != nil {
+		t.Fatalf("reopen language dropdown: %v", err)
+	}
+	tt.Frame()
+	if !uiApp.settingsLangDropOpen {
+		t.Fatal("expected language dropdown open")
+	}
+	if err := tt.Click(tr.SetArchiveEncodingTitle + ": " + tr.ArchiveEncAuto); err != nil {
+		t.Fatalf("open archive encoding dropdown: %v", err)
+	}
+	tt.Frame()
+	if uiApp.settingsLangDropOpen || !uiApp.settingsArcEncDropOpen {
+		t.Fatalf("mutual exclusion failed: lang=%v enc=%v", uiApp.settingsLangDropOpen, uiApp.settingsArcEncDropOpen)
+	}
+
+	// 3. Escape closes open dropdown without leaving Settings.
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+	if !st.SettingsOpen {
+		t.Fatal("Escape should close dropdown before leaving Settings")
+	}
+	if uiApp.settingsArcEncDropOpen || uiApp.settingsLangDropOpen {
+		t.Fatalf("Escape did not close dropdown: lang=%v enc=%v", uiApp.settingsLangDropOpen, uiApp.settingsArcEncDropOpen)
+	}
+
+	// 4. Select Archive Encoding = big5 via dropdown, verify persistence & auto-close.
+	if err := tt.Click(tr.SetArchiveEncodingTitle + ": " + tr.ArchiveEncAuto); err != nil {
+		t.Fatalf("reopen archive encoding dropdown: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click(tr.ArchiveEncBig5); err != nil {
+		t.Fatalf("select Big5: %v", err)
+	}
+	tt.Frame()
+	if uiApp.settingsArcEncDropOpen {
+		t.Fatal("expected archive encoding dropdown to auto-close on selection")
+	}
+	app.FlushPendingSettings()
+	if saved := app.LoadSettings(cfgPath).ArchiveEncoding; saved != "big5" {
+		t.Fatalf("expected persisted archive encoding big5, got %q", saved)
+	}
+
+	// 5. Narrow & wide bounds check across all 4 languages (zero clipping/overflow, including open popover inside scrolled pane).
+	for _, lang := range i18n.AllLangs() {
+		for _, sz := range []struct{ w, h int }{{1280, 800}, {640, 480}} {
+			t.Run(fmt.Sprintf("%s_%dx%d", lang.Code(), sz.w, sz.h), func(t *testing.T) {
+				st.SetLanguage(lang.Code())
+				tt.SetSize(sz.w, sz.h)
+				// Scroll to top to inspect language dropdown trigger.
+				for i := 0; i < 6; i++ {
+					tt.Scroll(float32(sz.w)*0.75, float32(sz.h)*0.5, 0, -240)
+					tt.Frame()
+				}
+				tt.Advance(120 * time.Millisecond)
+				tt.Frame()
+				ltr := uiApp.tr()
+				rLang, ok1 := tt.Find(ltr.SetLangTitle + ": " + lang.DisplayName())
+				if !ok1 {
+					t.Fatalf("missing language dropdown trigger")
+				}
+				if rLang.W < 120 || rLang.H < 28 || rLang.X < -0.5 || rLang.X+rLang.W > float32(sz.w)+0.5 || rLang.Y < -0.5 || rLang.Y+rLang.H > float32(sz.h)+0.5 {
+					t.Fatalf("language dropdown out of bounds at %dx%d: %+v", sz.w, sz.h, rLang)
+				}
+				// Scroll down to archive encoding dropdown and verify trigger + open popover bounds.
+				for i := 0; i < 8; i++ {
+					tt.Scroll(float32(sz.w)*0.75, float32(sz.h)*0.5, 0, 240)
+					tt.Frame()
+				}
+				encLabel := ltr.SetArchiveEncodingTitle + ": " + ltr.ArchiveEncBig5
+				rEnc, ok2 := tt.Find(encLabel)
+				if !ok2 {
+					t.Fatalf("missing archive encoding dropdown trigger")
+				}
+				if rEnc.W < 120 || rEnc.H < 28 || rEnc.X < -0.5 || rEnc.X+rEnc.W > float32(sz.w)+0.5 || rEnc.Y < -0.5 || rEnc.Y+rEnc.H > float32(sz.h)+0.5 {
+					t.Fatalf("archive encoding dropdown out of bounds at %dx%d: %+v", sz.w, sz.h, rEnc)
+				}
+				if err := tt.Click(encLabel); err != nil {
+					t.Fatalf("open archive encoding dropdown at %dx%d: %v", sz.w, sz.h, err)
+				}
+				tt.Frame()
+				rOpt, okOpt := tt.Find(ltr.ArchiveEncGB18030)
+				if !okOpt {
+					t.Fatalf("open archive encoding popover option missing at %dx%d", sz.w, sz.h)
+				}
+				if rOpt.W < 120 || rOpt.H < 24 || rOpt.X < -0.5 || rOpt.X+rOpt.W > float32(sz.w)+0.5 || rOpt.Y < -0.5 || rOpt.Y+rOpt.H > float32(sz.h)+0.5 {
+					t.Fatalf("open archive encoding popover option out of bounds at %dx%d: %+v", sz.w, sz.h, rOpt)
+				}
+				tt.Key(0, myui.KeyEscape)
+				tt.Frame()
+				if !st.SettingsOpen || uiApp.settingsArcEncDropOpen {
+					t.Fatalf("Escape failed at %dx%d: settingsOpen=%v encOpen=%v", sz.w, sz.h, st.SettingsOpen, uiApp.settingsArcEncDropOpen)
+				}
+			})
+		}
 	}
 }
 

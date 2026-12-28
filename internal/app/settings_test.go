@@ -438,6 +438,56 @@ func TestLegacyRemovedMirrorSettingIgnoredGracefully(t *testing.T) {
 	}
 }
 
+func TestSettingsLanguageNormalizationAndStateCycle(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"auto", "auto"},
+		{"", "auto"},
+		{"zh-Hans", "zh-Hans"},
+		{"zh_CN.UTF-8", "zh-Hans"},
+		{"zh-SG", "zh-Hans"},
+		{"zh-Hant", "zh-Hant"},
+		{"zh-TW", "zh-Hant"},
+		{"zh-HK", "zh-Hant"},
+		{"zh-MO", "zh-Hant"},
+		{"en", "en"},
+		{"en-US", "en"},
+		{"ja", "ja"},
+		{"ja-JP", "ja"},
+		{"fr-FR", "auto"},
+	}
+	for _, tc := range cases {
+		cfg := DefaultSettings()
+		cfg.Language = tc.in
+		cfg.Sanitize()
+		if cfg.Language != tc.want {
+			t.Errorf("Sanitize Language %q -> %q, want %q", tc.in, cfg.Language, tc.want)
+		}
+	}
+
+	st := NewState(nil)
+	defer st.Cache.Clear()
+	var changed []i18n.Lang
+	st.OnLanguageChanged = func(l i18n.Lang) { changed = append(changed, l) }
+	st.SetLanguage("zh-TW")
+	if st.Lang != i18n.LangZHTW || st.Settings.Language != "zh-Hant" {
+		t.Fatalf("SetLanguage(zh-TW) -> (%v, %q)", st.Lang, st.Settings.Language)
+	}
+	st.SetLanguage("ja-JP")
+	if st.Lang != i18n.LangJA || st.Settings.Language != "ja" {
+		t.Fatalf("SetLanguage(ja-JP) -> (%v, %q)", st.Lang, st.Settings.Language)
+	}
+	st.ToggleLang()
+	if st.Lang != i18n.LangZH || st.Settings.Language != "zh-Hans" {
+		t.Fatalf("ToggleLang from ja -> (%v, %q), want (LangZH, zh-Hans)", st.Lang, st.Settings.Language)
+	}
+	if len(changed) != 3 {
+		t.Fatalf("expected 3 OnLanguageChanged callbacks, got %v", changed)
+	}
+}
+
 func TestUIScaleSettingSanitizeStepAndPersist(t *testing.T) {
 	def := DefaultSettings()
 	if def.UIScale != DefaultUIScale || DefaultUIScale != 100 {

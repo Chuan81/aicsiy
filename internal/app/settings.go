@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"aicsiy/internal/i18n"
 	"aicsiy/internal/platform"
 )
 
@@ -110,7 +111,7 @@ const (
 
 // Settings stores persistent user preferences saved to settings.json.
 type Settings struct {
-	Language           string        `json:"language"`           // "auto", "zh-Hans", "en"
+	Language           string        `json:"language"`           // "auto", "zh-Hans", "zh-Hant", "en", "ja"
 	AlwaysOnTop        bool          `json:"always_on_top"`      // Persist window Always On Top across restarts
 	LowResourceMode    bool          `json:"low_resource_mode"`  // Reduce resource usage while viewing images
 	ThemeMode          ThemeMode     `json:"theme_mode"`         // 0=Follow System (default), 1=Dark, 2=Light
@@ -231,9 +232,11 @@ func DefaultSettings() Settings {
 
 // Sanitize clamps all loaded settings fields to valid bounds.
 func (s *Settings) Sanitize() {
-	switch s.Language {
-	case "auto", "zh-Hans", "en":
-	default:
+	if strings.EqualFold(strings.TrimSpace(s.Language), "auto") || strings.TrimSpace(s.Language) == "" {
+		s.Language = "auto"
+	} else if lang, ok := i18n.ParseLangCode(s.Language); ok {
+		s.Language = lang.Code()
+	} else {
 		s.Language = "auto"
 	}
 	if s.ThemeMode > ThemeLight {
