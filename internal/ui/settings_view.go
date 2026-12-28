@@ -252,6 +252,8 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						})
 						if nav.Clicked() {
 							a.recordingShortcut = ""
+							a.settingsLangDropOpen = false
+							a.settingsArcEncDropOpen = false
 							st.SettingsCat = item.cat
 						}
 					}
@@ -295,6 +297,8 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 					})
 					if rstBtn.Clicked() {
 						a.recordingShortcut = ""
+						a.settingsLangDropOpen = false
+						a.settingsArcEncDropOpen = false
 						a.archiveCLIDraft = ""
 						a.archiveCLIDraftInit = false
 						a.archiveCLIErr = ""

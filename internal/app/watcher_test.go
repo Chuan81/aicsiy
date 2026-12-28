@@ -140,3 +140,105 @@ func TestDirWatcherSetBackgroundPausedResumePoll(t *testing.T) {
 		t.Fatal("timed out waiting for catch-up edit notification after resuming watcher")
 	}
 }
+
+func TestDirWatcherRapidPauseResumeStaleTokens(t *testing.T) {
+	dir := t.TempDir()
+	pA := filepath.Join(dir, "a.png")
+	if err := os.WriteFile(pA, []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: rapid pause(true) -> pause(false) leaves both pauseCh and resumeCh full with w.paused=false.
+	// A stale pauseCh token must NOT disable polling or stretch the interval to 30s.
+	{
+		editedCh := make(chan string, 4)
+		w := &DirWatcher{
+			suppressed:   make(map[string]time.Time),
+			trackCh:      make(chan struct{}, 1),
+			pauseCh:      make(chan struct{}, 1),
+			resumeCh:     make(chan struct{}, 1),
+			pushDirCh:    make(chan struct{}, 1),
+			pushEditCh:   make(chan string, 4),
+			stopCh:       make(chan struct{}),
+			onFileEdited: func(p string) { editedCh <- p },
+		}
+		w.Track(dir, pA)
+		select {
+		case <-w.trackCh:
+		default:
+		}
+		w.captureBaseline()
+		if err := os.WriteFile(pA, []byte("v2-stale-pause-check"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate true -> false before loop() wakes up.
+		w.paused = false
+		w.pauseCh <- struct{}{}
+		w.resumeCh <- struct{}{}
+		go w.loop()
+		select {
+		case got := <-editedCh:
+			if filepath.Base(got) != "a.png" {
+				w.Stop()
+				t.Fatalf("unexpected edit target %q", got)
+			}
+		case <-time.After(1 * time.Second):
+			w.Stop()
+			t.Fatal("resumeCh catch-up poll did not run when w.paused=false")
+		}
+		// Verify polling remains active (1.2s), not stuck at 30s from a stale pauseCh token.
+		if err := os.WriteFile(pA, []byte("v3-active-poll-check-longer"), 0o644); err != nil {
+			w.Stop()
+			t.Fatal(err)
+		}
+		select {
+		case <-editedCh:
+		case <-time.After(2200 * time.Millisecond):
+			w.Stop()
+			t.Fatal("watcher stayed stuck in paused polling after stale pauseCh token")
+		}
+		w.Stop()
+		if err := os.WriteFile(pA, []byte("v1"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Case 2: rapid pause(false) -> pause(true) leaves both tokens full with w.paused=true.
+	// A stale resumeCh token must NOT trigger an immediate catch-up poll while paused.
+	for range 12 {
+		editedCh := make(chan string, 4)
+		w := &DirWatcher{
+			suppressed:   make(map[string]time.Time),
+			trackCh:      make(chan struct{}, 1),
+			pauseCh:      make(chan struct{}, 1),
+			resumeCh:     make(chan struct{}, 1),
+			pushDirCh:    make(chan struct{}, 1),
+			pushEditCh:   make(chan string, 4),
+			stopCh:       make(chan struct{}),
+			onFileEdited: func(p string) { editedCh <- p },
+		}
+		w.Track(dir, pA)
+		select {
+		case <-w.trackCh:
+		default:
+		}
+		w.captureBaseline()
+		if err := os.WriteFile(pA, []byte("v2-edited-while-paused-stale"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		w.paused = true
+		w.resumeCh <- struct{}{}
+		w.pauseCh <- struct{}{}
+		go w.loop()
+		select {
+		case got := <-editedCh:
+			w.Stop()
+			t.Fatalf("stale resumeCh token triggered poll while paused: %q", got)
+		case <-time.After(40 * time.Millisecond):
+		}
+		w.Stop()
+		if err := os.WriteFile(pA, []byte("v1"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

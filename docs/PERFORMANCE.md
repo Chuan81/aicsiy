@@ -2,9 +2,9 @@
 
 # Desktop Performance & Visual Verification
 
-[Unreleased vs v1.3.2 (d337f13)](#unreleased-vs-v132-d337f13-performance-memory--binary-size-benchmarks) · [v1.3.0 Pre-Release (fac58e3) vs v1.2.0](#v130-pre-release-fac58e3-vs-v120-performance-memory--binary-size-benchmarks) · [v1.2.0 vs v1.1.6 RAW, Thumbnails & Accuracy](#v120-vs-v116-raw-thumbnail-grading-color-accuracy--size-benchmarks) · [v1.1.3 vs v1.1.2 Memory Overhaul](#v113-vs-v112-zero-loss-memory-optimization-benchmarks) · [v1.1.2 vs v1.1.1 Overhaul](#v112-vs-v111-memory--smoothness-benchmarks) · [Opening, Browsing & Export](#opening-browsing--export) · [Seven Workspaces](#seven-workspaces) · [Visual Equivalence & Binary Size](#visual-equivalence-binary-size--platform-coverage) · [Reproducing](#reproducing)
+[v1.4.0 vs v1.3.2 (d337f13)](#v140-vs-v132-d337f13-performance-memory--binary-size-benchmarks) · [v1.3.0 Pre-Release (fac58e3) vs v1.2.0](#v130-pre-release-fac58e3-vs-v120-performance-memory--binary-size-benchmarks) · [v1.2.0 vs v1.1.6 RAW, Thumbnails & Accuracy](#v120-vs-v116-raw-thumbnail-grading-color-accuracy--size-benchmarks) · [v1.1.3 vs v1.1.2 Memory Overhaul](#v113-vs-v112-zero-loss-memory-optimization-benchmarks) · [v1.1.2 vs v1.1.1 Overhaul](#v112-vs-v111-memory--smoothness-benchmarks) · [Opening, Browsing & Export](#opening-browsing--export) · [Seven Workspaces](#seven-workspaces) · [Visual Equivalence & Binary Size](#visual-equivalence-binary-size--platform-coverage) · [Reproducing](#reproducing)
 
-## Unreleased vs v1.3.2 (d337f13) Performance, Memory & Binary Size Benchmarks
+## v1.4.0 vs v1.3.2 (d337f13) Performance, Memory & Binary Size Benchmarks
 
 Head-to-head **AC-only** verification on an Intel Core Ultra 9 285H (16 logical CPUs, 32 GiB RAM, Windows 11, Go `1.27.4`, `CGO_ENABLED=0`), with every single run verified plugged in on AC power (`ACLineStatus=1`, `SystemStatusFlag=0`, `100%`, `power_stable=1`). No battery-power measurements are mixed into these tables. We compare **`v1.3.2` (`ec2fee7`, Normal mode)** against **`d337f13` (Normal mode)** and **`d337f13` (Low Resource Mode)** across a rotated 3-way 2-logical-core end-to-end suite (72 runs: 1 warmup + 3 rounds, `1267×813`, `MyGoWindow` HWND verified) and 16-core serial Go microbenchmarks (`-p 1 -benchtime=500ms -count=5`).
 
@@ -87,15 +87,20 @@ Head-to-head **AC-only** verification on an Intel Core Ultra 9 285H (16 logical 
 
 *\*`WorkspaceFrame/inspector`: the initial batch hit an E-core scheduling burst (`0.241–0.388 ms`); an immediate `-p 1 -count=5` recheck gave clean `0.143–0.161 ms` (median `0.146 ms` at `6,492 B / 108 allocs` vs `v1.3.2` `14,062 B / 131 allocs`). `MakePreview24MP` / `MakePreviewNRGBA` were missed by the `v1.3.2` regex and are reported for `d337f13` only.*
 
-### 3. Stripped Windows x64 Release Binary & Optional DLL Sizes (`d337f13` vs `v1.3.2`)
+### 3. Stripped Release Binary & Optional DLL Sizes (`v1.4.0` vs `d337f13` vs `v1.3.2`)
 
 Built with exact `scripts/build.ps1` flags (`CGO_ENABLED=0`, `-trimpath -buildvcs=false -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload,aicsiy_precompiled_shaders" -ldflags "-s -w -buildid= -X github.com/egoist/mygo.production=1 -H=windowsgui"`):
 
-| Artifact | `v1.3.2` (`ec2fee7`) | `d337f13` | Δ / Budget |
-|---|---:|---:|---|
-| `aicsiy.exe` *(Windows `amd64`)* | 21,859,840 B *(20.85 MiB)* | **22,018,560 B *(21.00 MiB)*** | `+158,720 B` (`+0.15 MiB` / `+0.73%`), **9.00 MiB** below 30 MiB cap |
-| `aicsiy-raw.dll` *(ABI v4)* | 6,471,168 B *(6.17 MiB)* | **6,471,168 B *(6.17 MiB)*** | Unchanged, **1.83 MiB** below 8 MiB DLL budget |
-| `aicsiy-thumb.dll` | 4,873,216 B *(4.65 MiB)* | **4,873,216 B *(4.65 MiB)*** | Unchanged, **3.35 MiB** below 8 MiB DLL budget |
+| Artifact | `v1.3.2` (`ec2fee7`) | `d337f13` *(perf bench)* | `v1.4.0` *(final)* | Δ vs `v1.3.2` / Budget |
+|---|---:|---:|---:|---|
+| `aicsiy.exe` *(Windows `amd64`)* | 21,859,840 B *(20.85 MiB)* | 22,018,560 B *(21.00 MiB)* | **22,147,072 B *(21.12 MiB)*** | `+287,232 B` (`+0.27 MiB` / `+1.31%`), **8.88 MiB** below 30 MiB cap |
+| `aicsiy-windows-arm64.exe` | — | — | **19,559,936 B *(18.65 MiB)*** | **11.35 MiB** below 30 MiB cap |
+| `aicsiy-darwin-amd64` | — | — | **26,550,592 B *(25.32 MiB)*** | **4.68 MiB** below 30 MiB cap |
+| `aicsiy-darwin-arm64` | — | — | **23,913,330 B *(22.81 MiB)*** | **7.19 MiB** below 30 MiB cap |
+| `aicsiy-linux-amd64` | — | — | **25,698,531 B *(24.51 MiB)*** | **5.49 MiB** below 30 MiB cap |
+| `aicsiy-linux-arm64` | — | — | **23,003,363 B *(21.94 MiB)*** | **8.06 MiB** below 30 MiB cap |
+| `aicsiy-raw.dll` *(ABI v4)* | 6,471,168 B *(6.17 MiB)* | 6,471,168 B *(6.17 MiB)* | **6,471,168 B *(6.17 MiB)*** | Unchanged, **1.83 MiB** below 8 MiB DLL budget |
+| `aicsiy-thumb.dll` | 4,873,216 B *(4.65 MiB)* | 4,873,216 B *(4.65 MiB)* | **4,873,216 B *(4.65 MiB)*** | Unchanged, **3.35 MiB** below 8 MiB DLL budget |
 
 ### Limitations
 
@@ -387,7 +392,10 @@ On an Intel Arc 140T using Direct3D 11 and each revision's release flags, Pure C
 
 | Executable | amd64 bytes | arm64 bytes |
 |---|---:|---:|
-| Windows (Unreleased `d337f13`) | 22,018,560 *(21.00 MiB)* | — |
+| Windows (`v1.4.0`, final) | 22,147,072 *(21.12 MiB)* | 19,559,936 *(18.65 MiB)* |
+| macOS (`v1.4.0`, final) | 26,550,592 *(25.32 MiB)* | 23,913,330 *(22.81 MiB)* |
+| Linux (`v1.4.0`, final) | 25,698,531 *(24.51 MiB)* | 23,003,363 *(21.94 MiB)* |
+| Windows (`d337f13`, perf bench baseline) | 22,018,560 *(21.00 MiB)* | — |
 | Windows (`v1.3.2`, `ec2fee7`) | 21,859,840 *(20.85 MiB)* | — |
 | Windows (`v1.3.0` pre-release, `fac58e3`) | 21,708,800 *(20.70 MiB)* | 19,146,240 *(18.26 MiB)* |
 | macOS (`v1.3.0` pre-release, `fac58e3`) | 26,235,968 *(25.02 MiB)* | 23,616,882 *(22.52 MiB)* |
@@ -403,7 +411,7 @@ On an Intel Arc 140T using Direct3D 11 and each revision's release flags, Pure C
 | macOS (`v1.1.0` cross-platform reference) | 22,436,928 | 20,167,826 |
 | Linux (`v1.1.0` cross-platform reference) | 21,627,107 | 19,267,811 |
 
-Windows x64 grew by **+158,720 bytes (+0.73%)** from `v1.3.2` (`ec2fee7`, `20.85 MiB`) to `d337f13` (`21.00 MiB`), and **+419,840 bytes (+2.27%)** historically from `v1.1.6` (`17.67 MiB`) to `v1.2.0` (`18.07 MiB`, adding ABI v3 wide-gamut/16-bit RAW wiring, cloud-placeholder thumbnails, Explorer thumbnail management, ISO 18619 BPC / 33³ tetrahedral ICC, and linear-light mipmaps/GPU downscaling). Optional pure-Rust native DLLs remain well under the 8 MiB DLL budget: currently **`aicsiy-raw.dll` = 6,471,168 bytes (6.17 MiB, ABI v4)** and **`aicsiy-thumb.dll` = 4,873,216 bytes (4.65 MiB)** (historically at `v1.2.0` ABI v3: `6,004,736 bytes / 5.73 MiB` and `3,869,184 bytes / 3.69 MiB`), both verified with OS/UCRT-only PE imports. Build scripts enforce a **31,457,280-byte (30 MiB)** cap per executable, and packaging checks archives and installers as well.
+Windows x64 grew by **+287,232 bytes (+1.31%)** from `v1.3.2` (`ec2fee7`, `20.85 MiB`) to `v1.4.0` (`21.12 MiB`; `+158,720 B` / `+0.73%` at `d337f13` perf-bench baseline plus `+128,512 B` for `zh-Hant`/`ja` UI catalogs, Settings dropdowns, and adaptive layout sizing), and **+419,840 bytes (+2.27%)** historically from `v1.1.6` (`17.67 MiB`) to `v1.2.0` (`18.07 MiB`, adding ABI v3 wide-gamut/16-bit RAW wiring, cloud-placeholder thumbnails, Explorer thumbnail management, ISO 18619 BPC / 33³ tetrahedral ICC, and linear-light mipmaps/GPU downscaling). Optional pure-Rust native DLLs remain well under the 8 MiB DLL budget: currently **`aicsiy-raw.dll` = 6,471,168 bytes (6.17 MiB, ABI v4)** and **`aicsiy-thumb.dll` = 4,873,216 bytes (4.65 MiB)** (historically at `v1.2.0` ABI v3: `6,004,736 bytes / 5.73 MiB` and `3,869,184 bytes / 3.69 MiB`), both verified with OS/UCRT-only PE imports. Build scripts enforce a **31,457,280-byte (30 MiB)** cap per executable, and packaging checks archives and installers as well.
 
 All six build targets were verified on Windows, and macOS arm64 / Linux amd64 test binaries cross-compile cleanly. Repository CI runs native macOS and Linux test suites plus a real Linux window-open smoke test; pixel diffs run on Windows. macOS and Linux now include zero-CGO desktop integrations (display ICC, wallpaper enumeration/setting, CUPS `lp` printing, Apple Vision / `tesseract` OCR, `kqueue` / `inotify` watching, Unix-socket single instance, `.desktop` / `.app` integration, and optional `libaicsiy_raw.{dylib,so}`); D3D11 FP16 HDR output, WIC decoding, and Explorer `aicsiy-thumb.dll` shell thumbnails remain Windows-specific.
 

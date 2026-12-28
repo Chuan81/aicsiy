@@ -360,6 +360,12 @@ func (w *DirWatcher) loop() {
 		case <-w.stopCh:
 			return
 		case <-w.pauseCh:
+			w.mu.Lock()
+			isPaused := w.paused
+			w.mu.Unlock()
+			if !isPaused {
+				continue
+			}
 			if d, ok := pausedDelay(); ok {
 				pollDelay = d
 				resetPoll(pollDelay)
@@ -367,6 +373,12 @@ func (w *DirWatcher) loop() {
 				stopPoll()
 			}
 		case <-w.resumeCh:
+			w.mu.Lock()
+			isPaused := w.paused
+			w.mu.Unlock()
+			if isPaused {
+				continue
+			}
 			_ = w.pollOnce()
 			pollDelay = watchPollActiveInterval
 			resetPoll(pollDelay)
