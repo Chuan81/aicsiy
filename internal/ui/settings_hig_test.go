@@ -1242,7 +1242,7 @@ func TestSettingsLanguageAndEncodingDropdowns(t *testing.T) {
 	uiApp := NewAppUI(st)
 	t.Cleanup(uiApp.ReleaseResources)
 
-	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt := myui.NewTester(uiApp.View, 1280, 960)
 	tt.SetDark(true)
 	tt.Advance(180 * time.Millisecond)
 	tt.Frame()

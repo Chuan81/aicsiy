@@ -265,6 +265,7 @@ func TestRingCacheByteBudgetAndPrimaryThrottle(t *testing.T) {
 
 func TestThumbStoreLRUAndCloudPlaceholderRecovery(t *testing.T) {
 	ts := NewThumbStore(12, nil)
+	defer ts.Clear()
 	mk := func() *image.NRGBA { return image.NewNRGBA(image.Rect(0, 0, 8, 8)) }
 	for i := 0; i < 12; i++ {
 		ts.Seed(fmt.Sprintf("t%02d.png", i), mk())
@@ -285,6 +286,7 @@ func TestThumbStoreLRUAndCloudPlaceholderRecovery(t *testing.T) {
 	var isCloud atomic.Bool
 	isCloud.Store(true)
 	ts2 := NewThumbStore(12, nil)
+	defer ts2.Clear()
 	ts2.SkipBackground = func(string) bool { return isCloud.Load() }
 	if bmp := ts2.Bitmap("cloud.png"); bmp != nil {
 		t.Fatal("expected nil for cloud placeholder")
@@ -312,9 +314,16 @@ func TestThumbStoreLRUAndCloudPlaceholderRecovery(t *testing.T) {
 	_ = ts2.Bitmap("cloud.png")
 	ts2.mu.RLock()
 	ent := ts2.entries["cloud.png"]
+	var exists, loading, failed, hasBmp bool
+	if ent != nil {
+		exists = true
+		loading = ent.loading
+		failed = ent.failed
+		hasBmp = ent.bmp != nil
+	}
 	ts2.mu.RUnlock()
-	if ent == nil || (!ent.loading && !ent.failed && ent.bmp == nil) {
-		t.Fatalf("expected hydrated cloud file to leave placeholder state and start decoding, got %+v", ent)
+	if !exists || (!loading && !failed && !hasBmp) {
+		t.Fatalf("expected hydrated cloud file to leave placeholder state and start decoding, got exists=%v loading=%v failed=%v hasBmp=%v", exists, loading, failed, hasBmp)
 	}
 }
 
