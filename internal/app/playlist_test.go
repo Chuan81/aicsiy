@@ -19,6 +19,57 @@ import (
 	"aicsiy/internal/platform"
 )
 
+func TestGalleryWebPFilterAfterDecodeAndReload(t *testing.T) {
+	updates := make(chan func(), 8)
+	s := NewState(&asyncQueueHost{enqueue: func(fn func()) { updates <- fn }})
+	defer s.Cache.Clear()
+	path := filepath.Join(t.TempDir(), "sample.webp")
+	s.Playlist.OpenSingle(path)
+	s.Playlist.SetFilterKind(FilterAnimated)
+
+	load := func(sample string, wantAnimated int) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "compat", sample))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Prime the gallery cache before the new decode completes.
+		s.Playlist.Filter("")
+		s.Cache.SyncWindow([]string{path})
+		select {
+		case apply := <-updates:
+			apply()
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for WebP decode")
+		}
+		if st, _, err := s.Cache.Get(path); st != cache.StateReady || err != nil {
+			t.Fatalf("%s: state=%v err=%v", sample, st, err)
+		}
+		if got := len(s.Playlist.Filter("")); got != wantAnimated {
+			t.Fatalf("%s: animated filter returned %d, want %d", sample, got, wantAnimated)
+		}
+		for query, want := range map[string]int{"type:animated": wantAnimated, "type:static": 1 - wantAnimated} {
+			if got := len(s.Playlist.FilterWithKind(query, FilterAll)); got != want {
+				t.Fatalf("%s: %s returned %d, want %d", sample, query, got, want)
+			}
+		}
+	}
+	load("11_animated_vp8x.webp", 1)
+	// Reopening the same path in a fresh playlist reuses the ready entry.
+	s.Playlist = NewPlaylist()
+	s.Playlist.OpenSingle(path)
+	s.Playlist.SetFilterKind(FilterAnimated)
+	s.RestorePrefetch()
+	if got := len(s.Playlist.Filter("")); got != 1 {
+		t.Fatalf("cached animated WebP missing after reopen: got %d matches", got)
+	}
+	s.Cache.Invalidate(path)
+	load("16_alpha_transparent.webp", 0)
+}
+
 func TestNaturalLess(t *testing.T) {
 	cases := []struct {
 		a, b string

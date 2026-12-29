@@ -510,7 +510,7 @@ func NewState(host WindowHost) *State {
 			s.OnAssetReady(path)
 		}
 		if s.Host != nil && s.shouldNotifyAssetReady(path) {
-			s.Host.Update(func() {})
+			s.Host.Update(func() { s.syncWebPAnimation(path) })
 		}
 	}, rawPreview)
 	s.Cache.SkipBackground = func(path string) bool {
@@ -2333,8 +2333,21 @@ func (s *State) applyActiveImage() {
 	}
 }
 
+// syncWebPAnimation runs on the UI thread, which owns the playlist and its
+// filter cache. Read the current entry in case a queued decode was superseded.
+func (s *State) syncWebPAnimation(path string) {
+	if !strings.EqualFold(archive.InnerExt(path), ".webp") {
+		return
+	}
+	if st, asset, _ := s.Cache.Get(path); st == cache.StateReady && asset != nil {
+		s.Playlist.SetAnimated(path, asset.Format == decoder.FormatWebPAnimated)
+	}
+}
+
 func (s *State) syncPrefetch() {
 	s.syncNotifyMirrors()
+	// A prefetched neighbor may already be ready without a UI notification.
+	s.syncWebPAnimation(s.Playlist.Current())
 	var prefetch cache.FitDecodeFunc
 	if s.Settings.LowResourceMode || s.NavigationSettleRemaining() > 0 {
 		prefetch = decoder.DecodeForPrefetch
